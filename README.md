@@ -206,6 +206,7 @@ Two background programs that older versions kept running (26 MB together) are go
 
 | Problem | What to do |
 |---|---|
+| Booting takes minutes because a broken SATA disk is still connected | Unplug it, or run `scripts/skip-dead-disk.sh` (try `--dry-run` first, `--undo` takes it back) |
 | The desktop hangs or looks wrong | Ctrl+Alt+Esc restarts Cinnamon; windows stay open |
 | No glass | Check that Blur Cinnamon 2.7.1 is enabled, and run `glass-profile status` |
 | The installer says a version is unknown | The extension was updated by Spices. The installer leaves it as it is, and the matching patch is missing until the project supports that version |
