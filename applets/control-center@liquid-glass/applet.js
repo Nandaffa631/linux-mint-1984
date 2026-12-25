@@ -8,7 +8,8 @@
 //   Microphone      wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle
 //   Appearance      ~/.local/bin/glass-appearance toggle (light / dark glass)
 //   Screenshot      gnome-screenshot -i
-//   Display, Wallpaper, Settings   cinnamon-settings [display|backgrounds]
+//   Display, Settings   cinnamon-settings [display]
+//   Wallpaper       the picker of glass-wallpaper@liquid-glass (Backgrounds settings without it)
 //   StandBy         ~/.local/bin/glass-standby (full-screen clock)
 //   Sleep           systemctl suspend (real sleep; a key press wakes the PC to the lock screen)
 //   Sound           wpctl (PipeWire) volume + mute of the default output
@@ -40,12 +41,17 @@ class Tile {
     // A toggle (or action) tile: round icon bubble + title + subtitle.
     constructor(iconName, title, onClick, wide = true) {
         this.active = false;
+        // wide tiles start at the left so their icons line up in columns; small ones are centred
         this.actor = new St.Button({style_class: 'lg-cc-tile ' + (wide ? 'lg-cc-wide' : 'lg-cc-small'),
-                                    reactive: true, can_focus: true, track_hover: true, x_expand: true});
+                                    reactive: true, can_focus: true, track_hover: true, x_expand: true,
+                                    x_align: wide ? St.Align.START : St.Align.MIDDLE});
         let box = new St.BoxLayout({vertical: !wide, style: 'spacing: ' + (wide ? 10 : 6) + 'px;'});
-        // fixed 30x30 so the bubble is always a circle (in the small vertical tiles it was stretched)
+        // fixed 30x30 and never filled, so the bubble is always a circle. St.Bin's own x_align places
+        // the icon inside it; the bubble's place in the tile is the actor's alignment (set_x_align).
         this.bubble = new St.Bin({style_class: 'lg-cc-bubble', x_expand: false, y_expand: false,
-                                  x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER});
+                                  x_align: St.Align.MIDDLE, y_align: St.Align.MIDDLE});
+        this.bubble.set_x_align(Clutter.ActorAlign.CENTER);
+        this.bubble.set_y_align(Clutter.ActorAlign.CENTER);
         this.bubble.set_size(30, 30);
         this.icon = new St.Icon({icon_name: iconName, icon_size: 16});
         this.bubble.set_child(this.icon);
@@ -54,10 +60,7 @@ class Tile {
         this.sub = new St.Label({text: '', style_class: 'lg-cc-sub'});
         labels.add_child(this.title);
         if (wide) labels.add_child(this.sub);
-        if (!wide) {
-            this.bubble.x_align = Clutter.ActorAlign.CENTER;
-            this.title.x_align = Clutter.ActorAlign.CENTER;
-        }
+        if (!wide) this.title.x_align = Clutter.ActorAlign.CENTER;
         box.add_child(this.bubble);
         box.add_child(labels);
         this.actor.set_child(box);
@@ -97,9 +100,14 @@ class ControlCenterApplet extends Applet.IconApplet {
         ];
         this._volTimer = 0;
         this._pendingVol = null;
+        this._closedId = 0;
 
         this._build();
-        this.menu.connect('open-state-changed', (m, open) => { if (open) this._refreshAll(); });
+        this.menu.connect('open-state-changed', (m, open) => {
+            if (!open) return;
+            this._dropPending();        // reopened before it had closed: a Sleep must not wait for later
+            this._refreshAll();
+        });
     }
 
     _build() {
@@ -124,18 +132,15 @@ class ControlCenterApplet extends Applet.IconApplet {
             run(['wpctl', 'set-mute', '@DEFAULT_AUDIO_SOURCE@', 'toggle'], () => this._refreshMic());
         });
         this.look = new Tile('weather-clear-night-symbolic', 'Appearance', t => {
-            this.menu.close();
-            // let the menu finish closing before the theme reloads
-            GLib.timeout_add(GLib.PRIORITY_DEFAULT, 260, () => { run([GLASS_APPEARANCE, 'toggle']); return GLib.SOURCE_REMOVE; });
+            // the menu must be gone before the theme reloads
+            this._closeThen(() => run([GLASS_APPEARANCE, 'toggle']));
         });
         let standby = new Tile('preferences-system-time-symbolic', 'StandBy', () => {
-            this.menu.close();
-            GLib.timeout_add(GLib.PRIORITY_DEFAULT, 300, () => { Util.spawn([GLASS_STANDBY]); return GLib.SOURCE_REMOVE; });
+            this._closeThen(() => Util.spawn([GLASS_STANDBY]));
         });
         standby.set(false, 'Clock');
         let sleep = new Tile('system-suspend-symbolic', 'Sleep', () => {
-            this.menu.close();
-            GLib.timeout_add(GLib.PRIORITY_DEFAULT, 400, () => { Util.spawn(['systemctl', 'suspend']); return GLib.SOURCE_REMOVE; });
+            this._closeThen(() => Util.spawn(['systemctl', 'suspend']));
         });
         sleep.set(false, 'Sleep now');
         for (let [a, b] of [[this.wifi, this.dnd], [this.night, this.gaming], [this.mic, this.look], [standby, sleep]]) {
@@ -146,8 +151,7 @@ class ControlCenterApplet extends Applet.IconApplet {
 
         // actions
         let shot = new Tile('camera-photo-symbolic', 'Screenshot', () => {
-            this.menu.close();
-            GLib.timeout_add(GLib.PRIORITY_DEFAULT, 300, () => { Util.spawn(['gnome-screenshot', '-i']); return GLib.SOURCE_REMOVE; });
+            this._closeThen(() => Util.spawn(['gnome-screenshot', '-i']));
         }, false);
         let settings = new Tile('preferences-system-symbolic', 'Settings', () => {
             this.menu.close(); Util.spawn(['cinnamon-settings']);
@@ -156,7 +160,7 @@ class ControlCenterApplet extends Applet.IconApplet {
             this.menu.close(); Util.spawn(['cinnamon-settings', 'display']);
         }, false);
         let wallpaper = new Tile('preferences-desktop-wallpaper-symbolic', 'Wallpaper', () => {
-            this.menu.close(); Util.spawn(['cinnamon-settings', 'backgrounds']);
+            this._closeThen(() => this._pickWallpaper());
         }, false);
         let row3 = new St.BoxLayout({style: 'spacing: 10px;'});
         for (let t of [shot, display, wallpaper, settings]) row3.add_child(t.actor);
@@ -183,6 +187,34 @@ class ControlCenterApplet extends Applet.IconApplet {
         root.add_child(card);
 
         this.menu.addActor(root);
+    }
+
+    // Run fn once the menu has finished closing: a signal, not a guessed delay.
+    _closeThen(fn) {
+        this._dropPending();
+        this._closedId = this.menu.connect('menu-animated-closed', () => {
+            this.menu.disconnect(this._closedId);
+            this._closedId = 0;
+            fn();
+        });
+        this.menu.close(true);
+    }
+
+    _dropPending() {
+        if (this._closedId) this.menu.disconnect(this._closedId);
+        this._closedId = 0;
+    }
+
+    _pickWallpaper() {
+        // the extension lives in this same process, but D-Bus keeps the two independent of each other
+        Gio.DBus.session.call('org.Cinnamon', '/org/liquidglass/Wallpaper', 'org.liquidglass.Wallpaper', 'Pick',
+            null, null, Gio.DBusCallFlags.NO_AUTO_START, 3000, null, (bus, res) => {
+                try {
+                    bus.call_finish(res);
+                } catch (e) {
+                    Util.spawn(['cinnamon-settings', 'backgrounds']);
+                }
+            });
     }
 
     _setVolume(v) {
@@ -264,6 +296,7 @@ class ControlCenterApplet extends Applet.IconApplet {
 
     on_applet_removed_from_panel() {
         if (this._volTimer) { GLib.source_remove(this._volTimer); this._volTimer = 0; }
+        if (this._closedId) { this.menu.disconnect(this._closedId); this._closedId = 0; }
         for (let [obj, id] of this._sigs) { try { obj.disconnect(id); } catch (e) {} }
         this._sigs = [];
         this.menu.destroy();

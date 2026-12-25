@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- A mint leaf that looks back: the menu eye's almond, tilted, with a stem. -->
+  <defs>
+    <mask id="iris" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256"><rect width="256" height="256" fill="#fff"/><circle cx="121" cy="135" r="42" fill="#000"/></mask>
+  </defs>
+  <g mask="url(#iris)">
+    <path transform="rotate(-32 128 128)" d="M12 128C40 80 78 57 120 57C162 57 200 80 228 128C200 176 162 199 120 199C78 199 40 176 12 128Z" fill="#79bd45"/>
+  </g>
+  <path transform="rotate(-32 128 128)" d="M224 128C238 128 248 124 256 114" fill="none" stroke="#79bd45" stroke-width="14" stroke-linecap="round"/>
+  <circle cx="121" cy="135" r="21.500" fill="#79bd45"/>
+</svg>

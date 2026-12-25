@@ -37,48 +37,151 @@
 /* window preview pop-up on hover */
 .grouped-window-list-thumbnail-menu {
   border-radius: 18px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
+  border: 1px solid transparent;
 }
+.menu.grouped-window-list-thumbnail-menu .popup-menu-content { padding: 8px; }
 .grouped-window-list-thumbnail-menu .item-box {
   border-radius: 12px;
 }
 
-/* ===== Unified glass surfaces (stage 13) =====
-   One look everywhere, matching the dock and the top-bar pill: translucent dark glass so the
-   Blur Cinnamon effect shows through, the same thin white light rim, round corners, soft shadow.
-   (MacTahoe drew menus with a 75 % opaque border-image and OSD/notifications at 96 %.) */
+/* ===== One glass (mint-glass) =====
+   Every surface is the dock's glass: Blur Cinnamon draws blur, tint, lens and light. The theme only
+   gives the shape: radius 18 (the top bar: half its height), no CSS rim, no shadow. The borders stay
+   1 px but transparent so nothing shifts. Background colours are the fallback for when blur is off
+   (gaming profile); Blur Cinnamon clears them. */
 .menu,
 .popup-menu,
 .popup-combo-menu {
   border-image: none;
-  background-color: rgba(22, 22, 26, 0.42);
-  border: 1px solid rgba(255, 255, 255, 0.20);
-  border-radius: 22px;
-  /* no CSS shadow: St blurs box-shadows on the CPU and redoes it on every size change, which made
-     resizing the main menu drop to ~4 fps (stage 17). The light rim defines the edge instead. */
+  background-color: rgba(22, 22, 26, 0.72);
+  border: 1px solid transparent;
+  border-radius: 18px;
+  /* padding here would shrink the glass inside the menu; it lives on the content box instead */
+  padding: 0;
   box-shadow: none;
-  padding: 6px;
+}
+.menu .popup-menu-content,
+.popup-menu .popup-menu-content,
+.popup-combo-menu .popup-menu-content {
+  padding: 16px 12px;
 }
 .media-keys-osd,
 .osd-window,
 .info-osd {
-  background-color: rgba(22, 22, 26, 0.40);
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.30);
+  background-color: rgba(22, 22, 26, 0.72);
+  border: 1px solid transparent;
+  border-radius: 18px;
+  box-shadow: none;
 }
 #notification {
-  background-color: rgba(22, 22, 26, 0.45);
-  border: 1px solid rgba(255, 255, 255, 0.20);
-  border-radius: 22px;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.30);
+  background-color: rgba(22, 22, 26, 0.78);
+  border: 1px solid transparent;
+  border-radius: 18px;
+  box-shadow: none;
 }
-/* Tooltips use the same glass as notifications: translucent, light rim, capsule corners. */
 #Tooltip {
-  background-color: rgba(22, 22, 26, 0.45);
-  border: 1px solid rgba(255, 255, 255, 0.20);
-  border-radius: 22px;
+  background-color: rgba(22, 22, 26, 0.80);
+  border: 1px solid transparent;
+  border-radius: 18px;
   padding: 6px 14px;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.30);
+  box-shadow: none;
+}
+/* power, confirm, run and password dialogs */
+.dialog,
+.modal-dialog {
+  background-color: rgba(22, 22, 26, 0.80);
+  border: 1px solid transparent;
+  border-radius: 18px;
+  box-shadow: none;
+}
+.dialog .dialog-button,
+.modal-dialog .modal-dialog-button {
+  background-color: rgba(255, 255, 255, 0.14);
+  border-radius: 10px;
+}
+.dialog .dialog-button:hover,
+.modal-dialog .modal-dialog-button:hover { background-color: rgba(255, 255, 255, 0.22); }
+.dialog .dialog-button:active,
+.modal-dialog .modal-dialog-button:active { background-color: #0a84ff; }
+/* the focused button is filled: blue lettering on grey glass cannot be read */
+.dialog .dialog-button:focus,
+.modal-dialog .modal-dialog-button:focus { background-color: #0a6fdb; color: #ffffff; }
+
+/* ===== Floating top bar and gliding highlights (drawn by Mac Dock FX) ===== */
+.panel-top.lg-floating {
+  border: 1px solid transparent;
+  border-radius: 17px;
+  box-shadow: none;
+}
+/* the gliding pill replaces each item's own hover and pressed tile */
+.panel-top.lg-floating .applet-box:hover,
+.panel-top.lg-floating .applet-box:checked,
+.panel-top.lg-floating .applet-box:checked:hover {
+  background-color: transparent;
+  background-image: none;
+  border-image: none;
+  box-shadow: none;
+}
+/* the corner "show desktop" button: a fine line, not a block at the end of the pill */
+.panel-top.lg-floating .applet-cornerbar {
+  width: 2px;
+  margin: 9px 3px 9px 5px;
+  border: none;
+  border-radius: 1px;
+  background-color: rgba(255, 255, 255, 0.35);
+}
+/* Text stays readable over any picture because the glass itself keeps its luminance in range (the
+   shader's "legible" knee), so no text shadow. Fills on top of the glass are mid grey rather than
+   white: they show on dark glass without lifting bright glass under the text. */
+.lg-bar-pill {
+  border-radius: 14px;
+  background-color: rgba(150, 150, 158, 0.26);
+}
+.lg-menu-pill {
+  border-radius: 9px;
+  background-color: rgba(150, 150, 158, 0.24);
+}
+
+/* ===== Secondary text: 4.5:1 on the brightest glass (tests/glass-shader-check.py) ===== */
+.popup-subtitle-menu-item,
+.appmenu-application-button-description,
+.menu-selected-app-description,
+.dialog-list-item-description,
+.message-dialog-content .message-dialog-caption,
+.run-dialog-description,
+#appmenu-search-entry StLabel.hint-text,
+#menu-search-entry StLabel.hint-text {
+  color: rgba(255, 255, 255, 0.86);
+}
+
+/* ===== Main menu (Cinnamon's default theme paints a grey side pane and grey rows) ===== */
+.appmenu-sidebar {
+  padding: 10px 0;
+  background-color: transparent;
+  border-radius: 0;
+  border-width: 0;
+  border-right-width: 1px;            /* the one hairline between the columns */
+  border-color: rgba(255, 255, 255, 0.14);
+}
+.appmenu-category-button-selected,
+.appmenu-category-button:hover,
+.appmenu-application-button-selected,
+.appmenu-sidebar-button:hover {
+  background-color: rgba(150, 150, 158, 0.24);
+  border-color: transparent;
+}
+/* St drops an element's whole default style once the theme names it: give the geometry back */
+.appmenu-application-button-description { font-weight: 400; font-size: 0.818em; }
+.appmenu-category-button-selected,
+.appmenu-category-button:hover,
+.appmenu-application-button-selected,
+.appmenu-sidebar-button:hover { padding: 6px; spacing: 4px; border-radius: 8px; }
+.appmenu-sidebar-button:hover { padding: 3px 6px; margin: 0 10px; }
+.menu.lg-glide .popup-menu-item:active {
+  background-color: transparent;
+  background-image: none;
+  border-image: none;
+  box-shadow: none;
 }
 
 /* ===== Classes used by our own extensions/applets (stage 20) =====
@@ -91,11 +194,11 @@
 }
 .lg-cc-tile {
   border-radius: 16px;
-  background-color: rgba(255, 255, 255, 0.09);
+  background-color: rgba(140, 140, 148, 0.20);
   transition-duration: 120;
 }
-.lg-cc-tile:hover { background-color: rgba(255, 255, 255, 0.15); }
-.lg-cc-tile:active { background-color: rgba(255, 255, 255, 0.20); }
+.lg-cc-tile:hover { background-color: rgba(150, 150, 158, 0.30); }
+.lg-cc-tile:active { background-color: rgba(160, 160, 168, 0.38); }
 .lg-cc-wide { padding: 9px 12px; min-width: 146px; }
 .lg-cc-small { padding: 10px 4px; min-width: 72px; }
 .lg-cc-bubble {
@@ -105,10 +208,10 @@
 }
 .lg-cc-bubble.lg-cc-on { background-color: rgba(10, 132, 255, 0.92); color: #ffffff; }
 .lg-cc-title { font-weight: bold; font-size: 9.5pt; }
-.lg-cc-sub { font-size: 8.5pt; color: rgba(255, 255, 255, 0.65); }
+.lg-cc-sub { font-size: 8.5pt; color: rgba(255, 255, 255, 0.86); }
 .lg-cc-card {
   border-radius: 18px;
-  background-color: rgba(255, 255, 255, 0.09);
+  background-color: rgba(140, 140, 148, 0.20);
   padding: 10px 12px 6px 12px;
   spacing: 2px;
 }
@@ -117,31 +220,32 @@
 
 /* ===== Alt+Tab switcher (stage 20): same glass as the menus ===== */
 .switcher-list {
-  background-color: rgba(22, 22, 26, 0.50);
-  border: 1px solid rgba(255, 255, 255, 0.20);
-  border-radius: 24px;
+  background-color: rgba(22, 22, 26, 0.72);
+  /* the base theme paints a dark picture here, which would cover the glass */
+  border-image: none;
+  border: 1px solid transparent;
+  border-radius: 18px;
   padding: 14px;
   box-shadow: none;
 }
-.switcher-list .item-box { border-radius: 16px; padding: 8px; }
-.switcher-list .item-box:selected { background-color: rgba(255, 255, 255, 0.16); }
-.switcher-list .item-box:outlined { border: 1px solid rgba(255, 255, 255, 0.35); border-radius: 16px; }
+.switcher-list .item-box { border-radius: 12px; padding: 8px; }
+.switcher-list .item-box:selected { background-color: rgba(0, 0, 0, 0.30); }
+.switcher-list .item-box:outlined { border: 1px solid rgba(255, 255, 255, 0.35); border-radius: 12px; }
 
 /* ===== Glass Widgets desklet (stage 27) ===== */
 .lg-widget {
   width: 260px;
   padding: 14px 20px 15px 20px;
-  border-radius: 22px;
-  /* lighter tint than before so Blur's liquid glass (edge refraction) shows through; static size, so the
-     CSS shadow is computed once */
-  background-color: rgba(22, 22, 26, 0.24);
-  border: 1px solid rgba(255, 255, 255, 0.24);
-  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.35);
+  border-radius: 18px;
+  /* the glass behind is the whole surface: a tint here would darken it twice */
+  background-color: transparent;
+  border: 1px solid transparent;
+  box-shadow: none;
   color: #ffffff;
   spacing: 4px;
 }
-.lg-widget-title { font-size: 8pt; font-weight: bold; letter-spacing: 1px; color: rgba(255, 255, 255, 0.55); }
-.lg-widget-sub { font-size: 9pt; color: rgba(255, 255, 255, 0.65); }
+.lg-widget-title { font-size: 8pt; font-weight: bold; letter-spacing: 1px; color: rgba(255, 255, 255, 0.86); }
+.lg-widget-sub { font-size: 9pt; color: rgba(255, 255, 255, 0.86); }
 .lg-widget-value { font-size: 9pt; font-weight: bold; }
 .lg-widget-date { font-family: Inter, sans-serif; font-size: 9.5pt; font-weight: bold; color: #0a84ff; letter-spacing: 0.5px; }
 .lg-widget-time { font-family: "Inter Display", Inter, sans-serif; font-size: 34pt; font-weight: bold; letter-spacing: -1px; }
@@ -149,8 +253,8 @@
 .lg-widget-head { padding-bottom: 6px; }
 .lg-widget-month { font-size: 10pt; font-weight: bold; color: #ff453a; letter-spacing: 1px; }
 .lg-widget-cell { width: 31px; height: 20px; text-align: center; font-size: 9pt; font-weight: bold; padding-top: 3px; }
-.lg-widget-wd { font-size: 7.5pt; color: rgba(255, 255, 255, 0.5); }
-.lg-widget-dim { color: rgba(255, 255, 255, 0.28); }
+.lg-widget-wd { font-size: 7.5pt; color: rgba(255, 255, 255, 0.86); }
+.lg-widget-dim { color: rgba(255, 255, 255, 0.42); }
 .lg-widget-today { background-color: #ff453a; border-radius: 11px; color: #ffffff; }
 /* system */
 .lg-widget-line { spacing: 3px; padding-top: 3px; }
@@ -172,6 +276,6 @@
 /* desklet drag placeholder (stage 28c): no blue box while a widget is dragged, just a faint glass ghost */
 .desklet-drag-placeholder {
   border: 1px solid rgba(255, 255, 255, 0.18);
-  border-radius: 22px;
+  border-radius: 18px;
   background-color: rgba(255, 255, 255, 0.06);
 }

@@ -1,0 +1,16 @@
+[Nemo Action]
+Name=Choose Wallpaper…
+
+Comment=Pick a live wallpaper or one of your own pictures
+
+Exec=glass-wallpaper pick
+
+Selection=None
+
+Extensions=any;
+
+Icon-Name=preferences-desktop-wallpaper-symbolic
+
+Dependencies=glass-wallpaper;
+
+Conditions=desktop;dbus org.Cinnamon;

@@ -1,0 +1,12 @@
+{
+    "uuid": "glass-session@liquid-glass",
+    "name": "Glass Session",
+    "description": "StandBy after a while away, sleep after longer, and the LocalSend drop target while files are dragged, without any helper waiting in memory",
+    "version": "1.0",
+    "cinnamon-version": [
+        "6.4",
+        "6.6"
+    ],
+    "author": "liquid-glass-project",
+    "url": "https://github.com/Nandaffa631/linux-mint-1984/tree/main/extensions/glass-session@liquid-glass"
+}

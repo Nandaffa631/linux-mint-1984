@@ -1,6 +1,6 @@
 // Windows Keys (liquid-glass-project, Stage 31)
 // Windows-style shortcuts that Cinnamon's keyboard settings cannot express on their own.
-// The plain remaps (Win+Shift+S, Win+L, Win+Tab, Win+R, ...) are gsettings, see scripts/stage31-windows-keys.sh.
+// The plain remaps (Win+Shift+S, Win+L, Win+Tab, Win+R, ...) are gsettings, see scripts/history/stage31-windows-keys.sh.
 //
 //   Super+Down        maximized/tiled window -> restore, otherwise minimize (Windows behaviour)
 //   Super+M           minimize every normal window on this workspace

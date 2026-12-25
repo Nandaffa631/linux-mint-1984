@@ -9,7 +9,7 @@ downloads/
 reports/
 __pycache__/
 *.pyc
-# tool / editor files (some only appear inside Claude Code's sandbox)
+# tool / editor files
 .claude/
 .idea
 .vscode

@@ -2,8 +2,8 @@
 Type=Application
 Name=Ministry of Truth
 GenericName=Local AI assistant (minitrue)
-Comment=Quick local minitrue assistant. Big software tasks are handed to OpenCode, Claude or ChatGPT.
-Exec=/home/nandaffa/.local/bin/ministry-of-truth --bar
+Comment=Quick answers from a local model. Large software tasks are handed to a stronger program.
+Exec=ministry-of-truth --bar
 Icon=liquid-glass-eye-symbolic
 Terminal=false
 Categories=Utility;
@@ -13,8 +13,8 @@ Actions=Full;Unload;
 
 [Desktop Action Full]
 Name=Open full window
-Exec=/home/nandaffa/.local/bin/ministry-of-truth --full
+Exec=ministry-of-truth --full
 
 [Desktop Action Unload]
 Name=Unload minitrue from RAM
-Exec=sh -c "/home/nandaffa/.local/bin/ministry-of-truth --unload; notify-send 'Ministry of Truth' 'minitrue unloaded from RAM'"
+Exec=sh -c "ministry-of-truth --unload; notify-send 'Ministry of Truth' 'minitrue unloaded from RAM'"

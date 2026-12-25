@@ -1,5 +1,11 @@
-#!/usr/bin/python3
-"""glass-idle: what the PC does while you are away (liquid-glass-project). Started with the session.
+#!/usr/bin/python3 -I
+"""glass-idle: what the PC does while you are away (liquid-glass-project).
+
+  glass-idle --check standby|sleep   one decision, then exit. The glass-session extension runs this when
+                                     Cinnamon's idle monitor says you have been away long enough, so
+                                     nothing of ours waits in memory. Exit: 0 acted, 3 blocked,
+                                     4 you came back, 5 switched off in the config.
+  glass-idle                         the same rules as a loop, for when that extension is not enabled
 
   after 15 min without keyboard/mouse  -> StandBy clock (glass-standby --idle); touching the PC
                                           afterwards shows the lock screen
@@ -30,6 +36,12 @@ GAMING_STATE = os.path.join(GLib.get_user_state_dir(), 'glass-profile', 'saved')
 LOG = os.path.join(GLib.get_user_cache_dir(), 'glass-idle.log')
 POLL = 5
 NET_BUSY = 1_000_000   # bytes/s of download that counts as "busy"
+SAMPLE = 4             # s a one-shot check watches the download rate before deciding to sleep
+SLACK = 3              # s the X idle counter may lag behind the compositor's
+EXTENSION = 'glass-session@liquid-glass'
+DEFAULTS = {'standby': 15, 'sleep': 60}
+
+ACTED, BLOCKED, ACTIVE, OFF = 0, 3, 4, 5
 
 INHIBIT_SUSPEND, INHIBIT_IDLE = 4, 8
 
@@ -149,41 +161,92 @@ class Idle:
         return None
 
 
-def main():
-    if os.environ.get('DISPLAY') is None:
-        sys.exit('glass-idle: no DISPLAY')
-    w = Idle()
+    # ---- the two actions, shared by the loop and the one-shot check ----
+    def standby_blocker(self):
+        return self.blocker() or ('locked' if self.locked() else None)
+
+    def sleep_blocker(self, rate):
+        why = self.blocker()
+        if why is None:
+            app = self.inhibited(INHIBIT_SUSPEND)
+            if app:
+                why = f'{os.path.basename(app)} blocks sleep'
+        if why is None and rate > NET_BUSY:
+            why = f'downloading ({rate / 1e6:.1f} MB/s)'
+        return why
+
+    def start_standby(self, idle):
+        subprocess.Popen([STANDBY, '--idle'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+        log(f'standby after {idle / 60:.0f} min idle')
+
+    def suspend(self, idle):
+        log(f'sleep after {idle / 60:.0f} min idle')
+        res = subprocess.run(['systemctl', 'suspend'], stdout=subprocess.DEVNULL,
+                             stderr=subprocess.PIPE, text=True)
+        if res.returncode != 0:
+            log(f'sleep request failed: {res.stderr.strip()[:200]}')
+
+
+def check(w, kind, sleep=time.sleep):
+    """One decision for the glass-session extension. Returns the exit code."""
+    after = minutes(f'{kind}_min', DEFAULTS[kind]) * 60
+    if not after:
+        return OFF
+    first = w.idle_seconds()
+    if first < after - SLACK:
+        return ACTIVE
+    if kind == 'standby':
+        if w.standby_blocker() is not None:
+            return BLOCKED
+        w.start_standby(w.idle_seconds())
+        return ACTED
+    w.download_rate()
+    sleep(SAMPLE)
+    rate = w.download_rate()
+    why = w.sleep_blocker(rate)
+    idle = w.idle_seconds()
+    if idle < first + SAMPLE - 1:          # a key or the mouse moved while we were looking
+        return ACTIVE
+    if why is not None:
+        if (idle - after) % 600 < 300:     # retried every 5 min: one line per 10 min, as before
+            log(f'not sleeping: {why}')
+        return BLOCKED
+    w.suspend(idle)
+    return ACTED
+
+
+def extension_enabled():
+    """True when Cinnamon runs glass-session, which then does this job without a waiting process."""
+    try:
+        source = Gio.SettingsSchemaSource.get_default()
+        if not source or not source.lookup('org.cinnamon', True):
+            return False
+        return EXTENSION in Gio.Settings.new('org.cinnamon').get_strv('enabled-extensions')
+    except Exception:
+        return False
+
+
+def loop(w):
     log('started')
     standby_done = sleep_done = False
     while True:
         try:
             idle = w.idle_seconds()
             rate = w.download_rate()
-            standby_after = minutes('standby_min', 15) * 60
-            sleep_after = minutes('sleep_min', 60) * 60
+            standby_after = minutes('standby_min', DEFAULTS['standby']) * 60
+            sleep_after = minutes('sleep_min', DEFAULTS['sleep']) * 60
             if idle < POLL * 2:
                 standby_done = sleep_done = False
             if standby_after and not standby_done and idle >= standby_after:
-                why = w.blocker() or ('locked' if w.locked() else None)
-                if why is None:
-                    subprocess.Popen([STANDBY, '--idle'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if w.standby_blocker() is None:
+                    w.start_standby(idle)
                     standby_done = True
-                    log(f'standby after {idle / 60:.0f} min idle')
             if sleep_after and not sleep_done and idle >= sleep_after:
-                why = w.blocker()
+                why = w.sleep_blocker(rate)
                 if why is None:
-                    app = w.inhibited(INHIBIT_SUSPEND)
-                    if app:
-                        why = f'{os.path.basename(app)} blocks sleep'
-                if why is None and rate > NET_BUSY:
-                    why = f'downloading ({rate / 1e6:.1f} MB/s)'
-                if why is None:
-                    log(f'sleep after {idle / 60:.0f} min idle')
                     sleep_done = True       # after waking, wait for real input before sleeping again
-                    res = subprocess.run(['systemctl', 'suspend'], stdout=subprocess.DEVNULL,
-                                         stderr=subprocess.PIPE, text=True)
-                    if res.returncode != 0:
-                        log(f'sleep request failed: {res.stderr.strip()[:200]}')
+                    w.suspend(idle)
                 elif int(idle) % 600 < POLL:
                     log(f'not sleeping: {why}')
         except Exception as e:  # keep running; X or D-Bus hiccups should not end the timer
@@ -192,5 +255,23 @@ def main():
         time.sleep(POLL)
 
 
+def main():
+    args = sys.argv[1:]
+    if args and (len(args) != 2 or args[0] != '--check' or args[1] not in DEFAULTS):
+        sys.exit('usage: glass-idle [--check standby|sleep]')
+    if os.environ.get('DISPLAY') is None:
+        sys.exit('glass-idle: no DISPLAY')
+    if args:
+        try:
+            return check(Idle(), args[1])
+        except Exception as e:
+            log(f'error: {e!r}')
+            return 1
+    if extension_enabled():
+        print('glass-idle: the glass-session extension handles this')
+        return 0
+    loop(Idle())
+
+
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

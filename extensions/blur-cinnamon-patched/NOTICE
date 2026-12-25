@@ -1,0 +1,45 @@
+Blur Cinnamon, patched for Liquid Glass
+
+Origin: the Cinnamon extension BlurCinnamon@klangman by Kevin Langman
+(https://github.com/klangman/BlurCinnamon), version 2.7.1. Parts of the lens code
+derive from Blur My Shell by Aurelien Hamy and its contributors, as stated in the
+original sources. Licence: GPL-3.0 (see LICENSE); these changes are under the same
+licence.
+
+Only the changed or added files are kept here. They are copied over the files of an
+installed BlurCinnamon@klangman 2.7.1, directory 6.0/.
+
+Changes made by the liquid-glass-project (December 2026):
+
+extension.js
+  - Glass follows its actor's painted position, scale and opacity from the first
+    frame to the last: popup menus, notifications, tooltips, the classic Alt+Tab
+    list, desklets and panels (follow.js).
+  - Every St tooltip gets glass, not only panel item tooltips.
+  - New: glass behind modal dialogs (power, confirm, run, password).
+  - The sampled rectangle keeps a constant size while a surface moves (shifted back
+    onto the screen instead of clipped, rounded to 32 px), so a sliding dock no
+    longer re-allocates the lens textures and no longer forces a GC.
+  - Creating a window clone twice is now silent.
+  - Accent actors in menus are searched once per burst of relayouts.
+  - A notify::opacity handler keeps the source background at opacity 0 (only the viewport above it
+    is meant to be seen), even when something else raises it.
+  - A dimming layer under the dialog glass matches the darkened screen behind modal dialogs.
+  - A blurred window's glass is linked to its window actor, so mac-dock-fx can make it sway.
+  - The classic Alt+Tab background is not destroyed a second time on disable.
+  - The "legible" shader value follows the Cinnamon theme (light or dark).
+  - The main menu's side pane is no longer filled with the accent tint.
+  - An undecorated window whose inclusion-list entry has "own_corners" keeps that
+    entry's corner radius instead of the Rounded Corners one.
+refraction.js
+  - follow_rect(): move the glass without the resize stabiliser.
+  - set_sway() / reset_sway() for the sway uniforms, set_legible() for the legibility knee.
+refraction.glsl
+  - Sway uniforms (cloth bend, two ripples, a moving glint).
+  - A "legible" knee keeps the glass's luminance on the readable side of the text colour.
+  - With sway and legible at zero the output is identical to the original shader
+    (tests/glass-shader-check.py).
+utils.js
+  - The delayed garbage collection waits while the Liquid Glass springs run.
+follow.js
+  - New file.

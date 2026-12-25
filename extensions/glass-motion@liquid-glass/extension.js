@@ -17,7 +17,7 @@ const Main = imports.ui.main;
 const Meta = imports.gi.Meta;
 const Clutter = imports.gi.Clutter;
 const GObject = imports.gi.GObject;
-const GLib = imports.gi.GLib;
+const { Driver, morph, overshoot } = require('./driver');
 
 // ---- motion tokens --------------------------------------------------------------------------------------------
 // cubic-bezier(x1, y1, x2, y2) as a function of x in 0..1 (Newton steps, bisection fallback)
@@ -51,13 +51,13 @@ function bezier(x1, y1, x2, y2) {
 const smooth = q => (q <= 0 ? 0 : q >= 1 ? 1 : q * q * (3 - 2 * q));
 
 const CURVE = {
-    geometry: bezier(0.20, 0.00, 0.00, 1.00),   // maximize / unmaximize / tile: firm start, long soft settle, no overshoot
+    geometry: bezier(0.20, 0.00, 0.00, 1.00),   // maximize / unmaximize / tile: firm start, long soft settle
     enter:    bezier(0.05, 0.70, 0.10, 1.00),   // open: decelerates into place
     fadeIn:   bezier(0.00, 0.00, 0.20, 1.00),
     exit:     bezier(0.30, 0.00, 0.80, 0.15),   // close: accelerates away
     fadeOut:  bezier(0.40, 0.00, 1.00, 1.00),
 };
-const MS = { geometry: 270, enter: 220, enterFade: 150, exit: 180 };
+const MS = { geometry: 270, settle: 90, enter: 220, enterFade: 150, exit: 180 };
 const SCALE = { enter: 0.94, enterDialog: 0.97, exit: 0.95, exitDialog: 0.97 };
 
 const T_NORMAL = Meta.WindowType.NORMAL;
@@ -67,43 +67,24 @@ const T_MODAL = Meta.WindowType.MODAL_DIALOG;
 // ---- frame driver ---------------------------------------------------------------------------------------------
 function speed() {
     const m = Main.wm.window_effect_multiplier;   // Cinnamon's slow / normal / fast setting (1.4 / 1 / 0.6)
-    const slow = Main.wm.__lgMotionSlow || 1;     // test hook: slow motion for frame captures (scripts/test-stage32.sh)
+    const slow = Main.wm.__lgMotionSlow || 1;     // test hook: slow motion for frame captures (scripts/checks/test-stage32.sh)
     return ((typeof m === 'number' && m > 0) ? m : 1) * slow;
 }
 
-// Calls fn(progress) every frame for `duration` ms, then done() exactly once (also when stopped early).
-//
-// The clock starts at the first frame that is actually delivered, not when the signal arrives. Measured on this
-// machine (reports/probe-genie-cost.txt): after a new window maps, the main loop is busy for ~150 ms (the dock, Rounded
-// Corners, Blur and others set the window up), no frame is drawn, and a wall-clock timeline was already at 99.7 % when
-// the first frame appeared, so the window simply popped in. The Clutter timeline is only used as the frame ticker.
+// One shared timeline for all windows (driver.js); each actor has at most one animation.
+let driver = null;
+
 function run(actor, duration, fn, done) {
     stop(actor);
-    duration = Math.max(1, Math.round(duration));
-    const tl = new Clutter.Timeline({ duration: duration * 4 + 1000 });   // ticker; ends early through finish()
-    const st = { finished: false, t0: 0 };
-    const finish = () => {
-        if (st.finished) return;
-        st.finished = true;
-        try { tl.disconnect(st.frameId); tl.disconnect(st.compId); } catch (e) {}
-        try { tl.stop(); } catch (e) {}
-        try { actor.disconnect(st.destroyId); } catch (e) {}
-        if (actor.__lgMotion === st) delete actor.__lgMotion;
-        try { done(); } catch (e) { global.logError('glass-motion done: ' + e); }
+    let animation = null, destroyId = 0;
+    const finished = () => {
+        try { actor.disconnect(destroyId); } catch (e) {}
+        if (actor.__lgMotion === animation) delete actor.__lgMotion;
+        done();
     };
-    st.finish = finish;
-    actor.__lgMotion = st;
-    st.destroyId = actor.connect('destroy', finish);
-    st.frameId = tl.connect('new-frame', () => {
-        const now = GLib.get_monotonic_time() / 1000;
-        if (!st.t0) st.t0 = now;
-        const p = Math.min(1, (now - st.t0) / duration);
-        try { fn(p); } catch (e) { global.logError('glass-motion frame: ' + e); finish(); return; }
-        if (p >= 1) finish();
-    });
-    st.compId = tl.connect('completed', () => { try { fn(1); } catch (e) {} finish(); });
-    fn(0);
-    tl.start();
+    animation = driver.run(Math.max(1, Math.round(duration)), fn, finished);
+    actor.__lgMotion = animation;
+    destroyId = actor.connect('destroy', () => animation.finish());
 }
 
 function stop(actor) {
@@ -254,8 +235,13 @@ function sizeChangedWindow(cinnamonwm, actor) {
     // directions now fade the old contents out in the first 40 %, while R is still moving fast.
     const [f0, f1] = grow ? [0.0, 0.40] : [0.0, 0.40];
 
-    run(actor, MS.geometry * speed(), p => {
-        const e = CURVE.geometry(p);
+    const D = MS.geometry * speed(), T = D + MS.settle * speed();
+    const over = overshoot(Math.max(Math.abs(dst.x - src.x), Math.abs(dst.y - src.y),
+        Math.abs(dst.width - src.width), Math.abs(dst.height - src.height)));
+
+    run(actor, T, progress => {
+        const p = Math.min(1, progress * T / D);      // share of the morph itself, for the cross-fade
+        const e = morph(progress * T, D, T, over, CURVE.geometry);
         const rx = src.x + (dst.x - src.x) * e, ry = src.y + (dst.y - src.y) * e;
         const rw = src.width + (dst.width - src.width) * e, rh = src.height + (dst.height - src.height) * e;
         const [offX, offY] = margins();
@@ -323,6 +309,7 @@ function init(metadata) {}
 
 function enable() {
     unblockCinnamon();
+    driver = new Driver();
     const blocked = [];
     for (const [signal, fn] of REPLACED) {
         // Cinnamon's WindowManager connects these in its constructor, before any extension: it is the first handler.
@@ -345,4 +332,5 @@ function disable() {
     }
     ours = [];
     unblockCinnamon();
+    driver = null;
 }

@@ -1,0 +1,986 @@
+#!/usr/bin/python3
+"""glass-wallpaper: keep your own wallpaper and play live ones.
+
+  glass-wallpaper set NAME|FILE     show a live wallpaper, one of your own, or a new file
+  glass-wallpaper list              what is there
+  glass-wallpaper import FILE       add a picture, GIF or video without showing it
+  glass-wallpaper next              the next one
+  glass-wallpaper pause | resume    stop or restart the movement
+  glass-wallpaper status            what is showing
+  glass-wallpaper doctor            why it is, or is not, showing
+  glass-wallpaper pick              open the picker
+  glass-wallpaper remove ID         remove one of your own (restore ID brings it back)
+
+Your pictures are copied to ~/.local/share/glass-wallpaper, so moving, deleting or
+unplugging the original changes nothing. The extension glass-wallpaper@liquid-glass
+calls "adopt" whenever any program changes the wallpaper.
+
+This command does its work and exits. Only it writes library.json and state.json.
+"""
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+import gi
+gi.require_version('GdkPixbuf', '2.0')
+from gi.repository import Gio, GLib, GdkPixbuf  # noqa: E402
+
+UUID = 'glass-wallpaper@liquid-glass'
+DATA = os.path.join(GLib.get_user_data_dir(), 'glass-wallpaper')
+STILLS = os.path.join(DATA, 'stills')
+LIVE = os.path.join(DATA, 'live')
+THUMBS = os.path.join(DATA, 'thumbs')
+LIBRARY = os.path.join(DATA, 'library.json')
+STATE = os.path.join(GLib.get_user_config_dir(), 'glass-wallpaper', 'state.json')
+GAMING = os.path.join(GLib.get_user_state_dir(), 'glass-profile', 'saved')
+
+SCENES = {'searchlights': 'Searchlights', 'iris': 'The eye', 'smoke': 'Smoke'}
+TONES = ('night', 'day')
+# GnomeBG caches a scaled copy only for formats GdkPixbuf can write, and it needs that cache to
+# draw at login before anything else runs. Everything else is stored as PNG.
+KEEP = {'jpeg': '.jpg', 'png': '.png', 'webp': '.webp', 'bmp': '.bmp', 'tiff': '.tif'}
+VIDEO_EXT = ('.mp4', '.webm', '.mkv', '.mov', '.avi', '.m4v', '.ogv')
+THUMB_W, THUMB_H, THUMB_RADIUS = 448, 252, 24       # twice the size shown in the picker
+MAX_CLIP_S = 20
+TRASH_S = 3600                                      # removed items can be brought back for an hour
+MIME_ERR = 'not a picture or video this computer can read'
+
+
+class Fail(Exception):
+    pass
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+# ---- files -------------------------------------------------------------------------------------------------------
+def write_json(path, data):
+    """Atomic: a crash or power cut leaves either the old file or the new one."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix='.tmp-', dir=os.path.dirname(path))
+    with os.fdopen(fd, 'w') as f:
+        json.dump(data, f, indent=1)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def read_json(path, default):
+    try:
+        with open(path) as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else default
+    except (OSError, ValueError):
+        return default
+
+
+def library():
+    lib = read_json(LIBRARY, {})
+    for k in ('items', 'sources', 'removed'):
+        if not isinstance(lib.get(k), dict):
+            lib[k] = {}
+    return lib
+
+
+def save_library(lib):
+    write_json(LIBRARY, lib)
+
+
+def state():
+    s = read_json(STATE, {})
+    if s.get('kind') not in ('shader', 'frames'):
+        s['kind'] = 'static'
+    return s
+
+
+def shell_call(method, reply=None, timeout=2000):
+    """Ask the running extension; raises GLib.Error when there is none (never starts anything)."""
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    return bus.call_sync('org.Cinnamon', '/org/liquidglass/Wallpaper', 'org.liquidglass.Wallpaper', method,
+                         None, reply, Gio.DBusCallFlags.NO_AUTO_START, timeout, None)
+
+
+def save_state(s):
+    write_json(STATE, s)
+    # Say so at once. The extension also watches the file, but that watch falls back to polling
+    # when the system has run out of inotify instances, and a pause must not take seconds.
+    with contextlib.suppress(GLib.Error):
+        shell_call('Reload', timeout=1000)
+
+
+@contextlib.contextmanager
+def locked():
+    """One change at a time: System Settings can fire several changes in a row."""
+    os.makedirs(DATA, exist_ok=True)
+    with open(os.path.join(DATA, 'lock'), 'w') as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+def sha(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for block in iter(lambda: f.read(1 << 20), b''):
+            h.update(block)
+    return h.hexdigest()[:16]
+
+
+def put(src, dst):
+    """Copy so that dst only ever exists complete."""
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    tmp = dst + '.part'
+    with open(src, 'rb') as i, open(tmp, 'wb') as o:
+        shutil.copyfileobj(i, o, 1 << 20)
+        o.flush()
+        os.fsync(o.fileno())
+    os.replace(tmp, dst)
+
+
+def path_of(uri):
+    """Local path of a wallpaper setting (file URI, plain path, or a gvfs location)."""
+    if not uri:
+        return ''
+    if uri.startswith('/'):
+        return uri
+    return Gio.File.new_for_uri(uri).get_path() or ''
+
+
+def uri_of(path):
+    return GLib.filename_to_uri(os.path.abspath(path), None)
+
+
+def inside(path, folder):
+    return os.path.abspath(path).startswith(os.path.abspath(folder) + os.sep)
+
+
+# ---- desktop settings --------------------------------------------------------------------------------------------
+def settings(schema):
+    src = Gio.SettingsSchemaSource.get_default()
+    if not src or not src.lookup(schema, True):
+        raise Fail(f'the Cinnamon settings "{schema}" are not installed')
+    return Gio.Settings.new(schema)
+
+
+def current_uri():
+    return settings('org.cinnamon.desktop.background').get_string('picture-uri')
+
+
+def set_uri(uri):
+    s = settings('org.cinnamon.desktop.background')
+    s.set_string('picture-uri', uri)
+    if s.get_string('picture-options') == 'none':
+        s.set_string('picture-options', 'zoom')
+    Gio.Settings.sync()
+
+
+def slideshow_on():
+    return settings('org.cinnamon.desktop.background.slideshow').get_boolean('slideshow-enabled')
+
+
+def stop_slideshow():
+    s = settings('org.cinnamon.desktop.background.slideshow')
+    if s.get_boolean('slideshow-enabled'):
+        s.set_boolean('slideshow-enabled', False)
+        Gio.Settings.sync()
+        log('The slideshow was on; it is now off so your choice stays.')
+
+
+def tone():
+    try:
+        name = settings('org.cinnamon.theme').get_string('name')
+    except Fail:
+        name = ''
+    return 'day' if 'light' in name.lower() else 'night'
+
+
+def screen_size():
+    try:
+        gi.require_version('Gdk', '3.0')
+        from gi.repository import Gdk
+        scr = Gdk.Screen.get_default()
+        root = scr.get_root_window() if scr else None
+        if root and root.get_width() > 0:
+            return root.get_width() & ~1, root.get_height() & ~1
+    except Exception:
+        pass
+    return 1366, 768
+
+
+def extension_dir():
+    here = os.path.dirname(os.path.realpath(__file__))
+    for d in (os.environ.get('GLASS_WALLPAPER_EXT'),
+              os.path.join(GLib.get_user_data_dir(), 'cinnamon', 'extensions', UUID),
+              os.path.join(here, '..', 'extensions', UUID)):
+        if d and os.path.isdir(os.path.join(d, 'posters')):
+            return d
+    return None
+
+
+# ---- pictures ----------------------------------------------------------------------------------------------------
+def image_format(path):
+    info = GdkPixbuf.Pixbuf.get_file_info(path)
+    fmt = info[0] if info else None
+    return fmt.get_name() if fmt else None
+
+
+def is_video(path):
+    return os.path.splitext(path)[1].lower() in VIDEO_EXT
+
+
+def is_animated(path):
+    fmt = image_format(path)
+    if fmt == 'gif':
+        try:
+            return not GdkPixbuf.PixbufAnimation.new_from_file(path).is_static_image()
+        except GLib.Error:
+            return False
+    if fmt == 'webp':
+        with open(path, 'rb') as f:
+            return b'ANIM' in f.read(64)
+    return False
+
+
+def load_picture(path):
+    try:
+        pb = GdkPixbuf.Pixbuf.new_from_file(path)
+    except GLib.Error as e:
+        raise Fail(f'{os.path.basename(path)}: {MIME_ERR} ({e.message})')
+    return pb.apply_embedded_orientation() or pb
+
+
+def upright_copy(path, fmt, dst):
+    """Phone photos are stored sideways with an EXIF tag that St's loader ignores: turn the pixels once."""
+    try:
+        raw = GdkPixbuf.Pixbuf.new_from_file(path)
+    except GLib.Error as e:
+        raise Fail(f'{os.path.basename(path)}: {MIME_ERR} ({e.message})')
+    keys, values = [], []
+    if fmt == 'jpeg':
+        keys, values = ['quality'], ['95']
+    profile = raw.get_option('icc-profile')             # wide-gamut phone photos keep their colours
+    if profile:
+        keys, values = keys + ['icc-profile'], values + [profile]
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    (raw.apply_embedded_orientation() or raw).savev(dst + '.part', 'jpeg' if fmt == 'jpeg' else 'png', keys, values)
+    os.replace(dst + '.part', dst)
+
+
+def rounded_thumb(src, dst):
+    """Picker thumbnail with the corners cut in the pixels (St cannot clip a picture)."""
+    import cairo
+    gi.require_version('Gdk', '3.0')
+    from gi.repository import Gdk
+    pb = load_picture(src)
+    k = max(THUMB_W / pb.get_width(), THUMB_H / pb.get_height())
+    w, h = max(THUMB_W, round(pb.get_width() * k)), max(THUMB_H, round(pb.get_height() * k))
+    pb = pb.scale_simple(w, h, GdkPixbuf.InterpType.BILINEAR)
+    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, THUMB_W, THUMB_H)
+    cr = cairo.Context(surf)
+    r, q = THUMB_RADIUS, 1.5707963
+    for cx, cy, a in ((THUMB_W - r, r, -q), (THUMB_W - r, THUMB_H - r, 0), (r, THUMB_H - r, q), (r, r, 2 * q)):
+        cr.arc(cx, cy, r, a, a + q)
+    cr.close_path()
+    cr.clip()
+    Gdk.cairo_set_source_pixbuf(cr, pb, (THUMB_W - w) // 2, (THUMB_H - h) // 2)
+    cr.paint()
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    surf.write_to_png(dst + '.part')
+    os.replace(dst + '.part', dst)
+
+
+def thumb(item_id, src):
+    dst = os.path.join(THUMBS, item_id + '.png')
+    if not os.path.exists(dst):
+        try:
+            rounded_thumb(src, dst)
+        except Exception as e:          # a missing thumbnail must never stop a wallpaper
+            log(f'no thumbnail: {e}')
+
+
+def wait_for_file(path, seconds=2.0):
+    """Some programs set the wallpaper while they are still writing it."""
+    end = time.monotonic() + seconds
+    last = -1
+    while True:
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            size = -1
+        if size > 0 and size == last:
+            return True
+        last = size
+        if time.monotonic() > end:
+            return size > 0
+        time.sleep(0.15 if size > 0 else 0.25)
+
+
+def import_still(path, source, explicit, lib):
+    """Copy a picture into the library; returns the item. The caller saves the library."""
+    fmt = image_format(path)
+    if not fmt:
+        raise Fail(f'{os.path.basename(path)}: {MIME_ERR}')
+    load_picture(path)                                  # refuse a broken or half-written file
+    os.makedirs(STILLS, exist_ok=True)
+    turned = GdkPixbuf.Pixbuf.new_from_file(path).get_option('orientation') not in (None, '1')
+    if turned:
+        item_id = sha(path)                             # the id stays that of the original
+        rel = os.path.join('stills', item_id + ('.jpg' if fmt == 'jpeg' else '.png'))
+        if not os.path.exists(os.path.join(DATA, rel)):
+            upright_copy(path, fmt, os.path.join(DATA, rel))
+    elif fmt in KEEP and not (fmt == 'webp' and is_animated(path)):
+        item_id = sha(path)
+        rel = os.path.join('stills', item_id + KEEP[fmt])
+        if not os.path.exists(os.path.join(DATA, rel)):
+            put(path, os.path.join(DATA, rel))
+    else:
+        item_id = sha(path)
+        rel = os.path.join('stills', item_id + '.png')
+        dst = os.path.join(DATA, rel)
+        if not os.path.exists(dst):
+            load_picture(path).savev(dst + '.part', 'png', [], [])
+            os.replace(dst + '.part', dst)
+    old = lib['items'].get(item_id) or lib['removed'].pop(item_id, None) or {}
+    item = {'id': item_id, 'kind': 'still', 'file': rel, 'source': source,
+            'name': old.get('name') or os.path.splitext(os.path.basename(path))[0],
+            'added': old.get('added') or time.time(), 'explicit': explicit or old.get('explicit', False)}
+    # A program that rewrites one file over and over (picture of the day) should not pile up copies.
+    before = lib['sources'].get(source)
+    if before and before != item_id:
+        prev = lib['items'].get(before)
+        if prev and not prev.get('explicit') and prev.get('kind') == 'still':
+            drop_files(prev)
+            del lib['items'][before]
+    lib['items'][item_id] = item
+    lib['sources'][source] = item_id
+    thumb(item_id, os.path.join(DATA, rel))
+    return item
+
+
+def probe_video(path):
+    """(width, height, frames per second) of the first video stream."""
+    out = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries',
+                          'stream=width,height,avg_frame_rate', '-of', 'json', path],
+                         capture_output=True, text=True, timeout=60)
+    try:
+        s = json.loads(out.stdout)['streams'][0]
+        num, den = s.get('avg_frame_rate', '0/0').split('/')
+        rate = float(num) / float(den) if float(den) else 0
+        return int(s['width']), int(s['height']), rate
+    except (ValueError, KeyError, IndexError, ZeroDivisionError):
+        raise Fail(f'{os.path.basename(path)}: {MIME_ERR}')
+
+
+def import_video(path, source, explicit, lib):
+    """Decode a GIF or video once into JPEG frames at screen size."""
+    if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):
+        raise Fail('ffmpeg is needed for GIFs and videos: sudo apt install ffmpeg')
+    item_id = 'v' + sha(path)
+    out = os.path.join(LIVE, item_id)
+    meta = read_json(os.path.join(out, 'meta.json'), None)
+    if not meta:
+        _, _, rate = probe_video(path)
+        fps = max(5, min(30, round(rate) if rate else 30))
+        w, h = screen_size()
+        os.makedirs(LIVE, exist_ok=True)
+        tmp = tempfile.mkdtemp(prefix='.tmp-', dir=LIVE)
+        try:
+            log('Preparing the frames…')
+            r = subprocess.run(
+                ['ffmpeg', '-v', 'error', '-y', '-i', path, '-an', '-t', str(MAX_CLIP_S), '-vf',
+                 f'fps={fps},scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1,format=yuvj420p',
+                 '-c:v', 'mjpeg', '-q:v', '4', '-start_number', '0', os.path.join(tmp, '%05d.jpg')],
+                capture_output=True, text=True, timeout=600)
+            count = len([n for n in os.listdir(tmp) if n.endswith('.jpg')])
+            if r.returncode or not count:
+                raise Fail(f'{os.path.basename(path)}: ffmpeg could not read it ({r.stderr.strip()[-200:]})')
+            meta = {'fps': fps, 'width': w, 'height': h, 'count': count}
+            write_json(os.path.join(tmp, 'meta.json'), meta)
+            shutil.rmtree(out, ignore_errors=True)
+            os.rename(tmp, out)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    old = lib['items'].get(item_id) or lib['removed'].pop(item_id, None) or {}
+    item = {'id': item_id, 'kind': 'video', 'file': os.path.join('live', item_id), 'source': source,
+            'name': old.get('name') or os.path.splitext(os.path.basename(path))[0],
+            'added': old.get('added') or time.time(), 'explicit': explicit or old.get('explicit', False)}
+    item.update(meta)
+    lib['items'][item_id] = item
+    thumb(item_id, os.path.join(out, '00000.jpg'))
+    return item
+
+
+def import_file(path, explicit, lib):
+    path = os.path.abspath(path)
+    if not os.path.isfile(path):
+        raise Fail(f'{path}: there is no such file')
+    if is_video(path) or is_animated(path):
+        return import_video(path, uri_of(path), explicit, lib)
+    return import_still(path, uri_of(path), explicit, lib)
+
+
+def drop_files(item):
+    """Delete the copies of one item (never anything outside our folder)."""
+    target = os.path.join(DATA, item.get('file', ''))
+    if item.get('file') and inside(target, DATA):
+        if item.get('kind') == 'video':
+            shutil.rmtree(target, ignore_errors=True)
+        else:
+            with contextlib.suppress(OSError):
+                os.unlink(target)
+    with contextlib.suppress(OSError):
+        os.unlink(os.path.join(THUMBS, item['id'] + '.png'))
+
+
+# ---- showing -----------------------------------------------------------------------------------------------------
+def poster_copy(src):
+    """A poster is a still in our folder with a content name (GnomeBG ignores a change under the same name)."""
+    dst = os.path.join(STILLS, sha(src) + '.jpg')
+    if not os.path.exists(dst):
+        put(src, dst)
+    return uri_of(dst)
+
+
+def scene_posters(scene):
+    ext = extension_dir()
+    if not ext:
+        raise Fail(f'the extension {UUID} is not installed (its posters are missing)')
+    return {t: poster_copy(os.path.join(ext, 'posters', f'{scene}-{t}.jpg')) for t in TONES}
+
+
+def fallback_still(lib):
+    """Never black: the last picture that worked, else one that ships with Mint."""
+    candidates = [path_of(lib.get('last_good')), path_of(lib.get('last_stock'))]
+    candidates += [os.path.join(DATA, i['file']) for i in
+                   sorted(lib['items'].values(), key=lambda i: -i.get('added', 0)) if i.get('kind') == 'still']
+    candidates.append('/usr/share/backgrounds/linuxmint/default_background.jpg')
+    for c in candidates:
+        if c and os.path.isfile(c):
+            return uri_of(c)
+    for base, _, files in os.walk('/usr/share/backgrounds'):
+        for f in sorted(files):
+            if f.lower().endswith(('.jpg', '.png')):
+                return uri_of(os.path.join(base, f))
+    return None
+
+
+def show_still(uri, lib, item_id=None):
+    path = path_of(uri)
+    lib['last_good'] = uri
+    if path.startswith('/usr/share/'):
+        lib['last_stock'] = uri
+        thumb('stock-' + os.path.splitext(os.path.basename(path))[0], path)
+    save_library(lib)
+    keep_paused = state().get('paused', False)
+    save_state({'version': 1, 'kind': 'static', 'id': item_id, 'paused': keep_paused})
+    if current_uri() != uri:
+        set_uri(uri)
+
+
+def show_live(st, lib):
+    """state.json first: when picture-uri then changes, everyone knows it is our own poster."""
+    cur = state()
+    if cur.get('kind') == 'static':                 # remember what to go back to
+        uri = current_uri()
+        if os.path.isfile(path_of(uri)):
+            lib['last_good'] = uri
+            if path_of(uri).startswith('/usr/share/'):
+                lib['last_stock'] = uri
+    save_library(lib)
+    st.update({'version': 1, 'paused': False})
+    save_state(st)
+    stop_slideshow()
+    set_uri(st['posters'][tone()])
+
+
+def show_scene(scene, lib):
+    show_live({'kind': 'shader', 'id': scene, 'posters': scene_posters(scene)}, lib)
+
+
+def show_item(item, lib):
+    if item['kind'] == 'video':
+        frames = os.path.join(DATA, item['file'])
+        poster = poster_copy(os.path.join(frames, '00000.jpg'))
+        show_live({'kind': 'frames', 'id': item['id'], 'frames': frames, 'fps': item['fps'],
+                   'width': item['width'], 'height': item['height'],
+                   'posters': {t: poster for t in TONES}}, lib)
+    else:
+        path = os.path.join(DATA, item['file'])
+        if not os.path.isfile(path):
+            raise Fail(f"the copy of {item['name']} is gone")
+        stop_slideshow()
+        show_still(uri_of(path), lib, item['id'])
+
+
+# ---- adopt: whatever any program sets becomes ours --------------------------------------------------------------
+def adopt():
+    with locked():
+        lib, st = library(), state()
+        uri = current_uri()                         # always the newest value, never a stale argument
+        path = path_of(uri)
+        live = st['kind'] != 'static'
+        ours = live and uri in st.get('posters', {}).values()
+        if ours and os.path.isfile(path):
+            return 'live wallpaper poster'
+        if ours:                                    # a poster copy was deleted: make it again
+            if st['kind'] == 'shader':
+                st['posters'] = scene_posters(st['id'])
+            else:
+                st['posters'] = {t: poster_copy(os.path.join(st['frames'], '00000.jpg')) for t in TONES}
+            save_state(st)
+            set_uri(st['posters'][tone()])
+            return 'poster made again'
+        if slideshow_on():                          # changing picture-uri would switch the slideshow off
+            if live:
+                save_state({'version': 1, 'kind': 'static', 'paused': st.get('paused', False)})
+            return 'slideshow on: left alone'
+        if not path and not uri.startswith('file:'):
+            return f'not a local file: left alone ({uri})'
+        if not wait_for_file(path):
+            return restore_missing(uri, lib)
+        if inside(path, DATA) or path.startswith('/usr/share/'):
+            found = os.path.splitext(os.path.basename(path))[0]
+            show_still(uri, lib, found if found in lib['items'] else None)
+            return 'already safe'
+        try:
+            item = import_still(path, uri, False, lib)
+        except (Fail, OSError) as e:
+            return f'left as it is: {e}'
+        copy = uri_of(os.path.join(DATA, item['file']))
+        lib.pop('pending', None)
+        save_library(lib)
+        if current_uri() != uri:                    # changed again while we copied; the next run handles it
+            return 'superseded'
+        show_still(copy, lib, item['id'])
+        if is_animated(path):
+            offer_movement(path, uri, lib)
+        return f"kept a copy of {item['name']}"
+
+
+def restore_missing(uri, lib):
+    """The file is gone (moved, deleted, drive not mounted): show our copy, or the last good picture."""
+    copy = lib['items'].get(lib['sources'].get(uri, ''))
+    if copy and os.path.isfile(os.path.join(DATA, copy['file'])):
+        show_still(uri_of(os.path.join(DATA, copy['file'])), lib, copy['id'])
+        return f"the file is gone; showing the copy of {copy['name']}"
+    good = fallback_still(lib)
+    if not good:
+        return 'the file is gone and there is no other picture'
+    lib['pending'] = uri                            # doctor mentions it
+    show_still(good, lib)
+    return 'the file is gone; showing the last good picture'
+
+
+def offer_movement(path, source, lib):
+    """A GIF set by another program stays a still; the moving version waits in the picker."""
+    if 'v' + sha(path) in lib['items']:
+        return
+    try:
+        import_video(path, source, False, lib)
+        save_library(lib)
+    except (Fail, OSError, subprocess.TimeoutExpired) as e:
+        log(f'no moving version: {e}')
+        return
+    if shutil.which('notify-send'):
+        subprocess.run(['notify-send', '-a', 'Wallpaper', '-i', 'preferences-desktop-wallpaper',
+                        'This picture moves', 'Open the wallpaper picker to play it.'], check=False, timeout=10)
+
+
+# ---- commands ----------------------------------------------------------------------------------------------------
+def find(name, lib):
+    if name in lib['items']:
+        return lib['items'][name]
+    hits = [i for i in lib['items'].values() if i['name'].lower() == name.lower()]
+    return max(hits, key=lambda i: i.get('added', 0)) if hits else None
+
+
+def cmd_set(name):
+    with locked():
+        lib = library()
+        scene = name.lower()
+        for sid, title in SCENES.items():
+            if scene in (sid, title.lower()):
+                show_scene(sid, lib)
+                log(f'{title} is on.')
+                return
+        if name == 'stock':
+            uri = lib.get('last_stock')
+            if not uri or not os.path.isfile(path_of(uri)):
+                raise Fail('there is no Mint picture to go back to')
+            stop_slideshow()
+            show_still(uri, lib)
+            log('Showing the Mint picture.')
+            return
+        item = find(name, lib)
+        if not item:
+            path = path_of(name) if name.startswith('file:') else name
+            if not os.path.isfile(path):
+                raise Fail(f'"{name}" is neither a file nor a wallpaper name (see: glass-wallpaper list)')
+            if inside(path, STILLS):
+                stop_slideshow()
+                show_still(uri_of(path), lib)
+                log('Wallpaper set.')
+                return
+            path = os.path.abspath(path)
+            if os.path.abspath(path).startswith('/usr/share/') and not (is_video(path) or is_animated(path)):
+                stop_slideshow()
+                show_still(uri_of(path), lib)
+                log('Wallpaper set.')
+                return
+            item = import_file(path, True, lib)
+            save_library(lib)
+        show_item(item, lib)
+        log(f"{item['name']} is on.")
+
+
+def cmd_import(path):
+    with locked():
+        lib = library()
+        item = import_file(path, True, lib)
+        save_library(lib)
+    log(f"Added {item['name']} ({item['id']}).")
+
+
+def order(lib):
+    own = sorted(lib['items'].values(), key=lambda i: i.get('added', 0))
+    return list(SCENES) + [i['id'] for i in own]
+
+
+def current_id(st, lib):
+    if st['kind'] != 'static':
+        return st.get('id')
+    path = path_of(current_uri())
+    name = os.path.splitext(os.path.basename(path))[0]
+    return name if inside(path, STILLS) and name in lib['items'] else None
+
+
+def cmd_next():
+    lib = library()
+    ids = order(lib)
+    cur = current_id(state(), lib)
+    cmd_set(ids[(ids.index(cur) + 1) % len(ids)] if cur in ids else ids[0])
+
+
+def cmd_pause(paused):
+    with locked():
+        st = state()
+        st['paused'] = paused
+        st['version'] = 1
+        save_state(st)
+    if st['kind'] == 'static':
+        log('The wallpaper is a still picture; nothing is moving.')
+    else:
+        log('Paused.' if paused else 'Moving again.')
+
+
+def cmd_list():
+    lib = library()
+    cur = current_id(state(), lib)
+    for sid, title in SCENES.items():
+        log(f"{'*' if cur == sid else ' '} {sid:<18} {title} (live)")
+    for i in sorted(lib['items'].values(), key=lambda i: i.get('added', 0)):
+        kind = 'video' if i['kind'] == 'video' else 'picture'
+        log(f"{'*' if cur == i['id'] else ' '} {i['id']:<18} {i['name']} ({kind})")
+
+
+def cmd_remove(item_id):
+    with locked():
+        lib = library()
+        purge(lib)
+        item = find(item_id, lib)
+        if not item:
+            raise Fail(f'"{item_id}" is not one of your wallpapers')
+        st = state()
+        was_current = current_id(st, lib) == item['id']
+        del lib['items'][item['id']]
+        item['removed'] = time.time()
+        lib['removed'][item['id']] = item
+        copy = uri_of(os.path.join(DATA, item['file']))
+        for k in ('last_good', 'last_stock'):
+            if lib.get(k) == copy:
+                lib.pop(k)
+        if was_current:
+            item['was_current'] = True
+            good = fallback_still(lib)
+            if good:
+                show_still(good, lib)
+        save_library(lib)
+    log(f"Removed {item['name']}. Bring it back with: glass-wallpaper restore {item['id']}")
+
+
+def cmd_restore(item_id):
+    with locked():
+        lib = library()
+        item = lib['removed'].pop(item_id, None)
+        if not item:
+            raise Fail('it is no longer there to bring back')
+        item.pop('removed', None)
+        was = item.pop('was_current', False)
+        lib['items'][item_id] = item
+        save_library(lib)
+        if was:
+            show_item(item, lib)
+    log(f"{item['name']} is back.")
+
+
+def purge(lib):
+    """Removed items stay on disk for a while so that Undo works."""
+    for k, item in list(lib['removed'].items()):
+        if time.time() - item.get('removed', 0) > TRASH_S:
+            drop_files(item)
+            del lib['removed'][k]
+
+
+def cmd_tone():
+    """Light or dark appearance changed: the poster (login, lock screen) follows."""
+    with locked():
+        st = state()
+        if st['kind'] == 'static' or slideshow_on():
+            return
+        want = st.get('posters', {}).get(tone())
+        if not want:
+            return
+        if not os.path.isfile(path_of(want)) and st['kind'] == 'shader':
+            st['posters'] = scene_posters(st['id'])
+            save_state(st)
+            want = st['posters'][tone()]
+        if current_uri() in st['posters'].values() and current_uri() != want:
+            set_uri(want)
+
+
+def shell_status():
+    """What the extension says about itself, or None when it does not answer."""
+    try:
+        return json.loads(shell_call('Status', GLib.VariantType('(s)')).unpack()[0])
+    except (GLib.Error, ValueError):
+        return None
+
+
+def cmd_status():
+    st, lib = state(), library()
+    if st['kind'] == 'static':
+        log(f'Still picture: {path_of(current_uri())}')
+    else:
+        name = SCENES.get(st.get('id')) or lib['items'].get(st.get('id'), {}).get('name', st.get('id'))
+        live = shell_status()
+        if live is None:
+            how = 'the extension is not answering, so only its still picture shows'
+        elif live.get('pause'):
+            how = 'standing still: ' + live['pause']
+        else:
+            how = 'moving'
+        log(f'Live wallpaper: {name} ({how})')
+    if st.get('paused'):
+        log('Paused by you (glass-wallpaper resume).')
+
+
+def cmd_doctor():
+    """Every reason a wallpaper may not be what you expect, checked one by one."""
+    problems = 0
+
+    def say(ok, text, hint=''):
+        nonlocal problems
+        problems += 0 if ok else 1
+        log(f"{'ok ' if ok else '-> '} {text}")
+        if hint and not ok:
+            log(f'     {hint}')
+
+    st, lib = state(), library()
+    try:
+        uri = current_uri()
+        path = path_of(uri)
+        say(os.path.isfile(path), f'wallpaper file: {path or uri}',
+            'The file is missing. Restart Cinnamon or run "glass-wallpaper adopt" to show the kept copy.')
+        if os.path.isfile(path):
+            safe = inside(path, DATA) or path.startswith('/usr/share/')
+            say(safe, 'the picture is kept where it cannot disappear' if safe else 'the picture is only the original file',
+                'Run "glass-wallpaper adopt" to keep a copy.')
+        say(not slideshow_on(), 'slideshow is off' if not slideshow_on() else 'the slideshow is on',
+            'It replaces the wallpaper by itself. Switch it off in Backgrounds, or pick a wallpaper here.')
+        enabled = UUID in settings('org.cinnamon').get_strv('enabled-extensions')
+        say(enabled, 'the extension is switched on' if enabled else 'the extension is switched off',
+            f'Switch on "Glass Wallpaper" in Extensions ({UUID}).')
+    except Fail as e:
+        say(False, str(e))
+    live = shell_status()
+    say(live is not None, 'the extension is running' if live else 'the extension does not answer',
+        'Restart Cinnamon (Ctrl+Alt+Esc), then look for errors in ~/.xsession-errors.')
+    if lib.get('pending'):
+        log(f"     Last time a file was missing: {path_of(lib['pending']) or lib['pending']}")
+    say(extension_dir() is not None, 'the posters of the live wallpapers are installed')
+    if st['kind'] == 'static':
+        log('ok  a still picture is chosen: nothing of ours runs, the desktop draws it by itself')
+    else:
+        log(f"ok  a live wallpaper is chosen: {st.get('id')}")
+        if st['kind'] == 'frames':
+            say(os.path.isfile(os.path.join(st.get('frames', ''), '00000.jpg')), 'its frames are on disk',
+                'Add the file again with "glass-wallpaper set FILE".')
+            say(shutil.which('gst-launch-1.0') is not None, 'the GStreamer player is installed',
+                'sudo apt install gstreamer1.0-tools gstreamer1.0-plugins-good')
+            feed = shutil.which('glass-wallpaper-feed') or os.path.expanduser('~/.local/bin/glass-wallpaper-feed')
+            say(os.access(feed, os.X_OK), 'the frame helper is installed', f'{feed} is missing.')
+        if live:
+            if live.get('error'):
+                say(False, 'the live wallpaper has a problem: ' + live['error'])
+            elif live.get('pause'):
+                say(True, 'it is standing still on purpose: ' + live['pause'])
+            else:
+                say(True, f"it is moving; {live.get('clones', 0)} glass surfaces show it")
+    for tool in ('ffmpeg', 'zenity'):
+        say(shutil.which(tool) is not None, f'{tool} is installed', f'sudo apt install {tool}')
+    if os.path.exists(GAMING):
+        log('     Gaming Mode is on: live wallpapers wait until it is off.')
+    log('No problems found.' if not problems else f'{problems} thing(s) to look at.')
+    return 1 if problems else 0
+
+
+def cmd_pick():
+    try:
+        shell_call('Pick', timeout=3000)
+    except GLib.Error:
+        # without the extension, the system's own picker is better than nothing
+        log('The extension is not running; opening Backgrounds instead.')
+        subprocess.Popen(['cinnamon-settings', 'backgrounds'], start_new_session=True)
+
+
+# ---- drop target for the picker ----------------------------------------------------------------------------------
+def cmd_drop_target(x, y, w, h):
+    """While something is dragged anywhere, put an invisible window under the picker to receive it.
+
+    Cinnamon cannot receive dropped files itself. The picker draws the highlight; this process only
+    reports "drag", "over", "out", "drop PATH" and "end" on its output, and exits with its input.
+    """
+    gi.require_version('Gtk', '3.0')
+    gi.require_version('Gdk', '3.0')
+    from gi.repository import Gdk, Gtk
+    try:
+        from Xlib import X, display as xdisplay
+        from Xlib.ext import xfixes
+    except ImportError:
+        raise Fail('python3-xlib is needed to drop files on the picker')
+
+    def tell(line):
+        print(line, flush=True)
+
+    win = Gtk.Window(type=Gtk.WindowType.POPUP)     # above every window, never takes focus
+    visual = win.get_screen().get_rgba_visual()
+    if visual:
+        win.set_visual(visual)
+    win.set_app_paintable(True)
+
+    def clear(_w, cr):
+        cr.set_operator(0)
+        cr.paint()
+        return True
+    win.connect('draw', clear)
+    scale = max(1, win.get_scale_factor())
+    win.set_default_size(w // scale, h // scale)
+    win.move(x // scale, y // scale)
+
+    over = [False]
+
+    def motion(_w, ctx, _x, _y, t):
+        if not over[0]:
+            over[0] = True
+            tell('over')
+        Gdk.drag_status(ctx, Gdk.DragAction.COPY, t)
+        return True
+
+    def leave(*_a):
+        over[0] = False
+        tell('out')
+
+    def received(_w, ctx, _x, _y, data, _info, t):
+        paths = [Gio.File.new_for_uri(u).get_path() for u in (data.get_uris() or [])]
+        Gtk.drag_finish(ctx, True, False, t)
+        for p in paths:
+            if p:
+                tell('drop ' + p)
+
+    win.drag_dest_set(Gtk.DestDefaults(0), [], Gdk.DragAction.COPY)     # all three steps by hand
+    win.drag_dest_add_uri_targets()
+    win.connect('drag-motion', motion)
+    win.connect('drag-leave', leave)
+    win.connect('drag-drop', lambda wd, ctx, _x, _y, t: (wd.drag_get_data(ctx, Gdk.Atom.intern('text/uri-list', False), t), True)[1])
+    win.connect('drag-data-received', received)
+
+    xd = xdisplay.Display()
+    xd.xfixes_query_version()
+    xd.xfixes_select_selection_input(xd.screen().root, xd.intern_atom('XdndSelection'),
+                                     xfixes.XFixesSetSelectionOwnerNotifyMask)
+    xd.flush()
+    active = [False]
+
+    def held():
+        return bool(xd.screen().root.query_pointer().mask & X.Button1Mask)
+
+    def end():
+        active[0] = False
+        over[0] = False
+        win.hide()
+        tell('end')
+        return False
+
+    def watch_release():                            # only runs during a drag
+        if held():
+            return True
+        GLib.timeout_add(400, end)                  # time for the drop to arrive
+        return False
+
+    def x_event(*_a):
+        while xd.pending_events():
+            ev = xd.next_event()
+            if getattr(ev, 'owner', 0) and not active[0] and held():
+                active[0] = True
+                tell('drag')
+                win.show_all()
+                GLib.timeout_add(120, watch_release)
+        return True
+
+    def stdin_closed(*_a):                          # the picker closed (or Cinnamon went away)
+        if not os.read(0, 512):
+            Gtk.main_quit()
+            return False
+        return True
+
+    GLib.io_add_watch(xd.fileno(), GLib.PRIORITY_DEFAULT, GLib.IO_IN, x_event)
+    GLib.io_add_watch(0, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP, stdin_closed)
+    tell('ready')
+    Gtk.main()
+
+
+def main(argv):
+    cmd, args = (argv[0], argv[1:]) if argv else ('help', [])
+    one = {'set': cmd_set, 'import': cmd_import, 'remove': cmd_remove, 'restore': cmd_restore}
+    none = {'list': cmd_list, 'next': cmd_next, 'status': cmd_status, 'pick': cmd_pick, 'tone': cmd_tone,
+            'pause': lambda: cmd_pause(True), 'resume': lambda: cmd_pause(False), 'doctor': cmd_doctor}
+    try:
+        if cmd in one and len(args) == 1:
+            return one[cmd](args[0]) or 0
+        if cmd in none and not args:
+            return none[cmd]() or 0
+        if cmd == 'adopt':                          # an URI argument is accepted and not needed
+            log(adopt())
+            return 0
+        if cmd == 'drop-target' and len(args) == 4:
+            cmd_drop_target(*map(int, args))
+            return 0
+    except Fail as e:
+        print(f'glass-wallpaper: {e}', file=sys.stderr)
+        return 1
+    except OSError as e:
+        print(f'glass-wallpaper: {e.strerror}: {e.filename}', file=sys.stderr)
+        return 1
+    print(__doc__.strip())
+    return 0 if cmd in ('help', '-h', '--help') else 2
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

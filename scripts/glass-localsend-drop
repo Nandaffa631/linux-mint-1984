@@ -1,23 +1,25 @@
-#!/usr/bin/env python3
-# glass-localsend-drop (liquid-glass-project, Stage 40)
+#!/usr/bin/python3 -I
+# glass-localsend-drop (liquid-glass-project)
 #
 # Drop support for the LocalSend card of Glass Widgets (the "localsend" kind of glass-widgets@liquid-glass).
 # The card itself is a desklet: same glass, added, moved and removed in the Widgets app like the others.
-# Cinnamon does not hand dropped files to desklets, so this helper runs in the background (autostart) and:
-#   - watches for drags anywhere on the screen (XFixes reports a new owner of the XdndSelection);
-#   - while a drag is going on, puts a drop target exactly over every LocalSend card, above all windows
-#     (the card writes where it is to ~/.cache/glass-widgets/localsend.json), so it works over maximized apps too;
-#   - a drop there opens the files in LocalSend's Send page (also when LocalSend is already running);
-#   - after the button is let go, the drop targets go away again. Nothing is shown otherwise.
+# Cinnamon does not hand dropped files to desklets, so this helper puts a drop target exactly over every
+# LocalSend card, above all windows (the card writes where it is to ~/.cache/glass-widgets/localsend.json),
+# so it works over maximized apps too. A drop there opens the files in LocalSend's Send page (also when
+# LocalSend is already running). Nothing is shown otherwise.
 #
-#   glass-localsend-drop            run the drop helper (single instance)
+#   glass-localsend-drop --drag     one drag only: the glass-session extension starts this when a drag of
+#                                   files begins; it shows the targets and exits when the drag is over, so
+#                                   nothing of ours waits in memory
+#   glass-localsend-drop            stay running and watch for drags (only when that extension is not enabled)
 #   glass-localsend-drop --choose   pick files and send them with LocalSend (the card runs this when clicked)
 #   glass-localsend-drop FILE...    send these files with LocalSend
+#
+# Imports are kept to what --drag needs: the targets must be on screen while the drag is still young.
 
 import fcntl
 import json
 import os
-import subprocess
 import sys
 
 import gi
@@ -25,25 +27,36 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk  # noqa: E402
 
-try:
-    from Xlib import X, display as xdisplay
-    from Xlib.ext import xfixes
-except Exception:      # without python-xlib only clicking the card works
-    xdisplay = None
-
 HOME = os.path.expanduser("~")
 LOCALSEND = os.path.join(HOME, ".local/opt/localsend_app/localsend_app")
 LOGO_PNG = os.path.join(HOME, ".local/opt/localsend_app/data/flutter_assets/assets/img/logo-128.png")
 RECTS = os.path.join(GLib.get_user_cache_dir(), "glass-widgets", "localsend.json")
-LOCK = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "glass-localsend-drop.lock")
+RUNTIME = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+# one per screen: a second X session of the same user has its own drags and its own cards
+SCREEN = "".join(c for c in os.environ.get("DISPLAY", "") if c.isalnum())
+LOCK = os.path.join(RUNTIME, f"glass-localsend-drop-{SCREEN}.lock")       # the resident helper
+DRAG_LOCK = os.path.join(RUNTIME, f"glass-localsend-drag-{SCREEN}.lock")  # the one-shot of the current drag
+EXTENSION = "glass-session@liquid-glass"
+RADIUS = 18            # the one glass radius of the desktop
 ACCENT = (0x0a / 255, 0x84 / 255, 0xff / 255)
+LATE_DATA_S = 30       # how long a drop may take to arrive (GTK gives up on the transfer then, too)
+ICON_DIRS = [os.path.join(HOME, ".icons"), os.path.join(GLib.get_user_data_dir(), "icons"),
+             "/usr/local/share/icons", "/usr/share/icons"]
+
+
+def localsend():
+    """The LocalSend program: the usual per-user unpack, else one on PATH. None if there is none."""
+    if os.path.exists(LOCALSEND):
+        return LOCALSEND
+    return GLib.find_program_in_path("localsend_app") or GLib.find_program_in_path("localsend")
 
 
 def send(paths):
     paths = [p for p in paths if p and os.path.exists(p)]
-    if not paths:
+    if not paths or not localsend():
         return False
-    subprocess.Popen([LOCALSEND] + paths, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    import subprocess                       # not needed to show the targets
+    subprocess.Popen([localsend()] + paths, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      start_new_session=True)
     return True
 
@@ -52,10 +65,69 @@ def load_rects():
     try:
         with open(RECTS) as f:
             d = json.load(f)
-        return {k: (int(v["x"]), int(v["y"]), int(v["w"]), int(v["h"]), int(v.get("radius", 22)))
+        return {k: (int(v["x"]), int(v["y"]), int(v["w"]), int(v["h"]))
                 for k, v in d.items() if v["w"] > 1 and v["h"] > 1}
     except Exception:
         return {}
+
+
+def changed_after(path, when):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    return max(st.st_mtime, st.st_ctime) > when         # unpacking keeps old mtimes; ctime does not lie
+
+
+def icon_still_good(cache, source, theme):
+    """False when the icon the cached PNG was made from, or the theme it came from, has changed since."""
+    if source and not os.path.exists(source):
+        return False
+    watched = [os.path.join(d, t, f) for d in ICON_DIRS for t in (theme, "hicolor") for f in ("", "icon-theme.cache")]
+    made = os.stat(cache).st_mtime
+    return not any(changed_after(p, made) for p in watched + ([source] if source else []))
+
+
+def match_desktop():
+    """Icon theme and font as the card has them. XSettings normally hands these to GTK; reading them where
+    the shell reads them keeps the swap at drag start seamless also when it does not."""
+    source = Gio.SettingsSchemaSource.get_default()
+    if not source or not source.lookup("org.cinnamon.desktop.interface", True):
+        return
+    desktop = Gio.Settings.new("org.cinnamon.desktop.interface")
+    for ours, theirs in (("gtk-icon-theme-name", "icon-theme"), ("gtk-font-name", "font-name")):
+        value = desktop.get_string(theirs)
+        if value:
+            Gtk.Settings.get_default().set_property(ours, value)
+
+
+def sample_card(rect, scale):
+    """The colour of the card's glass as it is on screen now, read from the padding left and right of its
+    content. None if the screen cannot be read."""
+    x, y, w, h = (v // scale for v in rect)
+    try:
+        shot = Gdk.pixbuf_get_from_window(Gdk.get_default_root_window(), x, y, w, h)
+        data, stride, n = shot.get_pixels(), shot.get_rowstride(), shot.get_n_channels()
+        points = [row * stride + col * n
+                  for row in range(RADIUS, shot.get_height() - RADIUS, 4)
+                  for col in (5, 9, 13, shot.get_width() - 14, shot.get_width() - 10, shot.get_width() - 6)]
+        return tuple(sum(data[p + i] for p in points) / len(points) / 255 for i in range(3))
+    except Exception:
+        return None
+
+
+def fill_colour(sample, light, hover):
+    """The target's fill: the card's own colour, kept light or dark enough for its text."""
+    r, g, b = sample or ((0.86, 0.87, 0.89) if light else (0.17, 0.17, 0.185))
+    lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    if light and lum < 0.72:
+        k = (0.72 - lum) / (1 - lum)
+        r, g, b = (c + (1 - c) * k for c in (r, g, b))
+    elif not light and lum > 0.24:
+        r, g, b = (c * 0.24 / lum for c in (r, g, b))
+    if hover:
+        r, g, b = (c * 0.9 + a * 0.1 for c, a in zip((r, g, b), ACCENT))
+    return r, g, b
 
 
 def choose():
@@ -70,9 +142,10 @@ def choose():
 class DropTarget(Gtk.Window):
     """A copy of the LocalSend card, shown above all windows over the card while a drag is going on."""
 
-    def __init__(self, theme):
+    def __init__(self, theme, on_done=None):
         super().__init__(title="LocalSend drop")
         self.theme = theme
+        self.on_done = on_done
         self.set_decorated(False)
         self.set_resizable(False)
         self.stick()
@@ -80,6 +153,7 @@ class DropTarget(Gtk.Window):
         self.set_skip_pager_hint(True)
         self.set_type_hint(Gdk.WindowTypeHint.UTILITY)
         self.set_accept_focus(False)
+        self.set_focus_on_map(False)      # the drag belongs to another window; do not take focus from it
         self.set_keep_above(True)
         visual = self.get_screen().get_rgba_visual()
         if visual:
@@ -87,11 +161,12 @@ class DropTarget(Gtk.Window):
         self.set_app_paintable(True)
         self.hover = False
         self.flash = None
-        self.radius = 22
+        self.pending = False              # dropped here, the list of files not yet received
+        self.tint = None
+        match_desktop()
 
         box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
-        box.set_margin_start(21)
-        box.set_margin_end(18)
+        box.set_halign(Gtk.Align.CENTER)            # centred, as the card itself lays out
         box.set_valign(Gtk.Align.CENTER)
         box.pack_start(Gtk.Image.new_from_pixbuf(self.logo(44)), False, False, 0)
         text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
@@ -99,7 +174,7 @@ class DropTarget(Gtk.Window):
         self.title, self.main, self.sub = Gtk.Label(xalign=0), Gtk.Label(xalign=0), Gtk.Label(xalign=0)
         for w in (self.title, self.main, self.sub):
             text.pack_start(w, False, False, 0)
-        box.pack_start(text, True, True, 0)
+        box.pack_start(text, False, False, 0)
         self.add(box)
 
         self.connect("draw", self.on_draw)
@@ -107,24 +182,47 @@ class DropTarget(Gtk.Window):
         self.drag_dest_add_uri_targets()
         self.connect("drag-motion", self.on_drag_motion)
         self.connect("drag-leave", lambda *a: self.set_hover(False))
+        self.connect("drag-drop", self.on_drag_drop)
         self.connect("drag-data-received", self.on_drop)
 
     def place(self, rect):
-        x, y, w, h, self.radius = rect
+        x, y, w, h = rect
         s = max(1, self.get_scale_factor())
         self.set_size_request(w // s, h // s)
         self.resize(w // s, h // s)
         self.move(x // s, y // s)
 
     def logo(self, size):
+        """LocalSend's icon from the current icon theme. Loading a theme to look it up is about a fifth
+        of the time it takes to get on screen, so what was found is kept as a PNG, one per theme."""
+        name = Gtk.Settings.get_default().get_property("gtk-icon-theme-name") or "hicolor"
+        cache = os.path.join(GLib.get_user_cache_dir(), "glass-widgets", f"localsend-{name}-{size}.png")
+        try:
+            pixbuf = GdkPixbuf.Pixbuf.new_from_file(cache)
+            if icon_still_good(cache, pixbuf.get_option("tEXt::source"), name):
+                return pixbuf
+        except (OSError, GLib.Error):
+            pass
         theme = Gtk.IconTheme.get_default()
-        for name in ("org.localsend.localsend_app", "localsend_app", "localsend"):
+        pixbuf, source = None, None
+        for icon in ("org.localsend.localsend_app", "localsend_app", "localsend"):
             try:
-                if theme.has_icon(name):
-                    return theme.load_icon(name, size, Gtk.IconLookupFlags.FORCE_SIZE)
+                if theme.has_icon(icon):
+                    info = theme.lookup_icon(icon, size, Gtk.IconLookupFlags.FORCE_SIZE)
+                    pixbuf, source = info.load_icon(), info.get_filename()
+                    break
             except GLib.Error:
                 pass
-        return GdkPixbuf.Pixbuf.new_from_file_at_size(LOGO_PNG, size, size)
+        if pixbuf is None and os.path.exists(LOGO_PNG):
+            pixbuf, source = GdkPixbuf.Pixbuf.new_from_file_at_size(LOGO_PNG, size, size), LOGO_PNG
+        if pixbuf is None:                  # not cached: LocalSend may still bring its own icon
+            return theme.load_icon("document-send", size, Gtk.IconLookupFlags.FORCE_SIZE)
+        try:
+            os.makedirs(os.path.dirname(cache), exist_ok=True)
+            pixbuf.savev(cache, "png", ["tEXt::source"] if source else [], [source] if source else [])
+        except (OSError, GLib.Error):
+            pass
+        return pixbuf
 
     def light(self):
         return "Light" in (self.theme.get_string("name") or "")
@@ -132,13 +230,14 @@ class DropTarget(Gtk.Window):
     def restyle(self):
         fg = "#1d1d1f" if self.light() else "#ffffff"
         dim = "#000000' fgalpha='55%" if self.light() else "#ffffff' fgalpha='60%"     # Pango has no rgba()
+        # only ever shown during a drag, when there is nothing to click
         if self.flash:
             main, sub = self.flash
-        elif self.hover:
-            main, sub = "Release to send", "Opens in LocalSend"
+        elif self.pending:
+            main, sub = "Getting the files", "The other app is still busy"
         else:
-            main, sub = "Drop files to send", "or click to choose"
-        self.title.set_markup(f"<span size='8000' weight='bold' letter_spacing='1024' foreground='{dim}'>LOCALSEND</span>")
+            main, sub = ("Release to send" if self.hover else "Drop files to send"), "Opens in LocalSend"
+        self.title.set_markup(f"<span size='8000' weight='bold' foreground='{dim}'>LocalSend</span>")
         self.main.set_markup(f"<span size='11000' weight='bold' foreground='{fg}'>{GLib.markup_escape_text(main)}</span>")
         self.sub.set_markup(f"<span size='9000' foreground='{dim}'>{GLib.markup_escape_text(sub)}</span>")
         self.queue_draw()
@@ -148,23 +247,24 @@ class DropTarget(Gtk.Window):
         cr.set_operator(0)          # clear
         cr.paint()
         cr.set_operator(2)          # over
-        r = min(self.radius, h / 2)
+        r = min(RADIUS, h / 2)
         cr.new_sub_path()
         cr.arc(w - r - 0.5, r + 0.5, r, -1.5708, 0)
         cr.arc(w - r - 0.5, h - r - 0.5, r, 0, 1.5708)
         cr.arc(r + 0.5, h - r - 0.5, r, 1.5708, 3.1416)
         cr.arc(r + 0.5, r + 0.5, r, 3.1416, 4.7124)
         cr.close_path()
-        if self.light():
-            cr.set_source_rgba(0.98, 0.98, 0.99, 0.84 if not self.hover else 0.94)
-        else:
-            cr.set_source_rgba(0.086, 0.086, 0.10, 0.70 if not self.hover else 0.82)
+        # solid: it lies exactly on the card, whose own text must not show through
+        cr.set_source_rgb(*fill_colour(self.tint, self.light(), self.hover))
         cr.fill_preserve()
-        if self.hover or self.flash:
+        if self.hover or self.flash or self.pending:
             cr.set_source_rgba(*ACCENT, 0.95)
             cr.set_line_width(2)
         else:
-            cr.set_source_rgba(1, 1, 1, 0.75 if self.light() else 0.24)
+            if self.light():
+                cr.set_source_rgba(0, 0, 0, 0.12)
+            else:
+                cr.set_source_rgba(1, 1, 1, 0.16)
             cr.set_line_width(1)
         cr.stroke()
         return False
@@ -179,11 +279,19 @@ class DropTarget(Gtk.Window):
         Gdk.drag_status(ctx, Gdk.DragAction.COPY, time)
         return True
 
+    def on_drag_drop(self, widget, ctx, x, y, time):
+        self.pending = True
+        self.restyle()
+        return False                      # DestDefaults.ALL goes on to ask the source for the files
+
     def on_drop(self, widget, ctx, x, y, data, info, time):
+        self.pending = False
         self.set_hover(False)
         paths = [Gio.File.new_for_uri(u).get_path() for u in (data.get_uris() or [])]
         n = len([p for p in paths if p])
-        if send(paths):
+        if data.get_length() < 0:          # the transfer itself failed
+            self.flash = ("The files did not arrive", "Try dropping them again")
+        elif send(paths):
             self.flash = (f"Sent {n} item{'s' if n != 1 else ''} to LocalSend", "Pick a device there")
         else:
             self.flash = ("Nothing to send", "Only local files and folders")
@@ -192,12 +300,115 @@ class DropTarget(Gtk.Window):
         def done():
             self.flash = None
             self.hide()
+            if self.on_done:
+                self.on_done()
             return False
         GLib.timeout_add(1800, done)
 
 
+def show_targets(targets, rects, theme, on_done=None):
+    """A target over every card in `rects`; `targets` (card id -> window) is reused and pruned."""
+    for key in list(targets):
+        if key not in rects:
+            targets.pop(key).destroy()
+    for key, rect in rects.items():
+        t = targets.get(key) or DropTarget(theme, on_done)
+        targets[key] = t
+        t.flash = None
+        t.hover = False
+        t.pending = False
+        if not t.get_visible():            # before it covers the card
+            t.tint = sample_card(rect, max(1, t.get_scale_factor()))
+        t.restyle()
+        t.place(rect)
+        t.show_all()
+        gw = t.get_window()
+        if gw:
+            gw.raise_()
+
+
+def button_held():
+    """True while any mouse button is down, i.e. the drag is still going on (works during its grab)."""
+    pointer = Gdk.Display.get_default().get_default_seat().get_pointer()
+    mask = Gdk.get_default_root_window().get_device_position(pointer)[3]
+    return bool(mask & (Gdk.ModifierType.BUTTON1_MASK | Gdk.ModifierType.BUTTON2_MASK |
+                        Gdk.ModifierType.BUTTON3_MASK))
+
+
+def take_lock(path):
+    f = open(path, "w")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    return f
+
+
+class OneDrag:
+    """The targets for one drag. There is no signal for "the drag ended elsewhere", so the button is
+    looked at ten times a second, only for as long as this short-lived process exists."""
+
+    def __init__(self, rects, lock):
+        self.lock = lock
+        self.targets = {}
+        self.waiting = False
+        show_targets(self.targets, rects, Gio.Settings.new("org.cinnamon.theme"), self.quit)
+        for t in self.targets.values():
+            t.connect("drag-leave", lambda *a: GLib.idle_add(self.left))
+        GLib.timeout_add(100, self.check_release)
+        GLib.timeout_add_seconds(600, self.quit)        # never leave a window behind for good
+
+    def check_release(self):
+        if button_held():
+            return True
+        self.lock.close()                               # the next drag may already start its own helper
+        GLib.timeout_add(700, self.drag_ended)          # time for the drop to arrive
+        return False
+
+    def drag_ended(self):
+        targets = self.targets.values()
+        if any(t.flash for t in targets):                # a "Sent" target quits by itself
+            return False
+        # Let go over a target, files not here yet: a busy source (a loaded file manager, a disk waking
+        # up) can take seconds. `hover` covers one so busy that it has not even said "drop" yet.
+        if any(t.pending or t.hover for t in targets):
+            if not self.waiting:
+                self.waiting = True
+                GLib.timeout_add_seconds(LATE_DATA_S, self.quit)     # they never came
+            return False
+        self.quit()
+        return False
+
+    def left(self):
+        """While waiting, the drag left a target. Run when idle: a drop also "leaves" first."""
+        if self.waiting:
+            self.drag_ended()
+        return False
+
+    def quit(self):
+        Gtk.main_quit()
+        return False
+
+
+def drag():
+    resident = take_lock(LOCK)
+    if resident is None:              # the old resident helper still runs and already covers this drag
+        return 0
+    resident.close()
+    lock = take_lock(DRAG_LOCK)
+    rects = load_rects()
+    if lock is None or not rects or not button_held():
+        return 0
+    OneDrag(rects, lock)
+    Gtk.main()
+    return 0
+
+
 class Helper:
-    def __init__(self):
+    """Fallback without the glass-session extension: stays running and watches for drags itself."""
+
+    def __init__(self, xdisplay, xfixes):
         self.theme = Gio.Settings.new("org.cinnamon.theme")
         self.targets = {}
         self.active = False
@@ -225,30 +436,11 @@ class Helper:
         if not rects:
             return
         self.active = True
-        for key in list(self.targets):
-            if key not in rects:
-                self.targets.pop(key).destroy()
-        for key, rect in rects.items():
-            t = self.targets.get(key) or DropTarget(self.theme)
-            self.targets[key] = t
-            t.flash = None
-            t.hover = False
-            t.restyle()
-            t.place(rect)
-            t.show_all()
-            gw = t.get_window()
-            if gw:
-                gw.raise_()
+        show_targets(self.targets, rects, self.theme)
         GLib.timeout_add(120, self.check_release)
 
-    def button_held(self):
-        try:
-            return bool(self.xd.screen().root.query_pointer().mask & X.Button1Mask)
-        except Exception:
-            return False
-
     def check_release(self):
-        if self.button_held():
+        if button_held():
             return True
         GLib.timeout_add(700, self.drag_ended)      # time for the drop to arrive
         return False
@@ -256,31 +448,48 @@ class Helper:
     def drag_ended(self):
         self.active = False
         for t in self.targets.values():
-            if not t.flash:                          # a target showing "Sent" hides itself afterwards
+            if not (t.flash or t.pending):           # those hide themselves after "Sent"
                 t.hide()
         return False
 
 
+def extension_enabled():
+    """True when Cinnamon runs glass-session, which then starts --drag helpers itself."""
+    try:
+        source = Gio.SettingsSchemaSource.get_default()
+        if not source or not source.lookup("org.cinnamon", True):
+            return False
+        return EXTENSION in Gio.Settings.new("org.cinnamon").get_strv("enabled-extensions")
+    except Exception:
+        return False
+
+
 def main():
-    if not os.path.exists(LOCALSEND):
+    args = sys.argv[1:]
+    if not localsend():
         print("LocalSend not found at " + LOCALSEND)
         return 1
-    args = sys.argv[1:]
+    if args == ["--drag"]:
+        return drag()
     if args[:1] == ["--choose"]:
         choose()
         return 0
     if args:
         return 0 if send([os.path.abspath(a) for a in args]) else 1
-    lock = open(LOCK, "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+    if extension_enabled():
+        print("glass-localsend-drop: the glass-session extension handles drags")
+        return 0
+    lock = take_lock(LOCK)
+    if lock is None:
         print("glass-localsend-drop is already running")
         return 0
-    if xdisplay is None:
+    try:
+        from Xlib import display as xdisplay
+        from Xlib.ext import xfixes
+    except Exception:
         print("python3-xlib is missing: drops are off (clicking the card still works)")
         return 1
-    Helper()
+    Helper(xdisplay, xfixes)
     Gtk.main()
     return 0
 

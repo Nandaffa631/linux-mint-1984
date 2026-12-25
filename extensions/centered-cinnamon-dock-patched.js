@@ -996,7 +996,8 @@ function hasMaximizedOrFullscreenWindow(panel) {
 function savePanelSettings(panelId, settings) {
     try {
         let allSettings = globalSettings.getValue("panel-settings");
-        allSettings[panelId] = settings;
+        // liquid-glass patch: keep keys this dialog does not know about (lgFloating, lgGap)
+        allSettings[panelId] = Object.assign({}, allSettings[panelId], settings);
         globalSettings.setValue("panel-settings", allSettings);
     } catch(e) {
     }
@@ -1133,25 +1134,6 @@ function initializePanels() {
         try {
             panel.actor.show();
             panel.actor.opacity = 255;
-        } catch(e) {}
-    });
-    
-    actorAddedSignal = global.stage.connect('actor-added', function(stage, actor) {
-        try {
-            if (actor.has_style_class_name && actor.has_style_class_name('popup-menu')) {
-                Main.panelManager.panels.forEach(panel => {
-                    if (!shouldApplyToPanel(panel)) return;
-                    if (!panel || !panel.actor) return;
-                    
-                    let state = panelStates[panel.panelId];
-                    if (state) {
-                        state.trackedMenus.push(actor);
-                        if (!isInEditMode) {
-                            updateMenuPosition(panel, actor);
-                        }
-                    }
-                });
-            }
         } catch(e) {}
     });
     
@@ -1325,28 +1307,13 @@ function initializePanels() {
     });
 }
 
+// liquid-glass patch: ask Cinnamon which edge the panel is on. Guessing it from panel.actor.y failed
+// while the dock was mid-bounce: it became "unknown", lost its settings and was never hidden again.
 function getPanelLocation(panel) {
     if (!panel || !panel.actor) return "unknown";
-    
-    let monitor = Main.layoutManager.findMonitorForActor(panel.actor);
-    if (!monitor) return "unknown";
-    
-    let panelY = panel.actor.y;
-    let panelX = panel.actor.x;
-    let panelWidth = panel.actor.width;
-    let panelHeight = panel.actor.height;
-    
-    if (panelY <= monitor.y + 10) {
-        return "top";
-    } else if (panelY + panelHeight >= monitor.y + monitor.height - 10) {
-        return "bottom";
-    } else if (panelX <= monitor.x + 10) {
-        return "left";
-    } else if (panelX + panelWidth >= monitor.x + monitor.width - 10) {
-        return "right";
-    }
-    
-    return "unknown";
+    let loc = imports.ui.panel.PanelLoc;
+    let names = {[loc.top]: "top", [loc.bottom]: "bottom", [loc.left]: "left", [loc.right]: "right"};
+    return names[panel.panelPosition] || "unknown";
 }
 
 function handleEditModeChange() {
@@ -1367,7 +1334,8 @@ function getPanelIdentifier(panel) {
 function shouldApplyToPanel(panel) {
     let panelId = getPanelIdentifier(panel);
     let settings = getPanelSettings(panelId);
-    return settings.enabled;
+    // liquid-glass patch: a floating top bar ("lgFloating") is placed and moved by Mac Dock FX
+    return settings.enabled && !settings.lgFloating;
 }
 
 function getPanelSetting(panel, key) {
@@ -1434,6 +1402,8 @@ function initPanel(panel) {
         try {
             let heightOffset = getPanelSetting(panel, "heightOffset");
             if (state.location === "bottom" || state.location === "top") {
+                // liquid-glass patch: the screen may have changed size since the panel was set up
+                state.originalY = lgRestY(panel);
                 let adjustedOffset = state.location === 'top' ? -heightOffset : heightOffset;
                 let targetY = state.originalY + adjustedOffset;
                 if (panel.actor.y !== targetY && !state.lgRising) { /* liquid-glass: not while the dock slides */
@@ -2020,7 +1990,11 @@ function enableAutoHide(indicatorStatus) {
         state.isEnabled = true;
     });
     
-    pointerWatcher = Mainloop.timeout_add(100, function() {
+    lgConnectWake();
+    lgWake();
+}
+
+function lgWatchTick() {
         if (isInEditMode) return true;
         
         let hasActivePanels = false;
@@ -2152,8 +2126,9 @@ function enableAutoHide(indicatorStatus) {
             } catch(e) {}
         });
         
-        return true;
-    });
+        if (lgStillWatching()) return true;
+        pointerWatcher = null;
+        return false;
 }
 
 function createIndicator(panel) {
@@ -2351,419 +2326,175 @@ function destroyIndicator(panel) {
     state.indicator = null;
 }
 
+// liquid-glass patch: show and hide run on Clutter's frame clock. The old 16 ms timers drifted
+// against the 60 Hz refresh and disagreed with the dock's own rise animation.
+function lgEase(actor, property, value, duration, done) {
+    actor.remove_transition(property);
+    let params = {duration: duration, mode: Clutter.AnimationMode.EASE_OUT_CUBIC};
+    params[property] = value;
+    if (done) params.onStopped = finished => { if (finished) done(); };
+    actor.ease(params);
+}
+
+function lgIndicator(panel, state, showingDock) {
+    if (!state.indicator) return;
+    let horizontal = state.location === "bottom" || state.location === "top";
+    let heightOffset = getPanelSetting(panel, "heightOffset");
+    let sign = (state.location === "top" || state.location === "left") ? -1 : 1;
+    let axis = horizontal ? 'y' : 'x';
+    let centre = horizontal ? state.originalY + panel.actor.height / 2 + sign * heightOffset
+                            : state.originalX + panel.actor.width / 2 + sign * heightOffset;
+    let rest = horizontal ? state.indicatorOriginalY : state.indicatorOriginalX;
+    let duration = getPanelSetting(panel, "animationTime");
+    if (!showingDock) {
+        state.indicator.opacity = 0;
+        state.indicator[axis] = centre;
+    }
+    lgEase(state.indicator, 'opacity', showingDock ? 0 : 255, duration);
+    lgEase(state.indicator, axis, showingDock ? centre : rest, duration);
+}
+
 function showPanel(panel) {
     if (isInEditMode) return;
     if (!panel || !panel.actor) return;
-    
+
     let state = panelStates[panel.panelId];
     if (!state || !state.isEnabled) return;
-    
+
     if (state.hideDelayTimeout) {
         Mainloop.source_remove(state.hideDelayTimeout);
         state.hideDelayTimeout = null;
     }
-    
-    if (state.animationTimer) {
-        Mainloop.source_remove(state.animationTimer);
-        state.animationTimer = null;
-    }
-    
+
     state.isHidden = false;
     state.isHiding = false;
     state.isShowing = true;
     state.lastCheckState = true;
-    
+    lgSyncStrip(panel, state);
+
     panel.actor.set_scale(1.0, 1.0);
     panel.actor.show();
     panel.actor.raise_top();
-    
+
     resetAllAppletZoom(panel);
-    
     checkAndApplyStyle(panel);
-    
     liquidGlassPop(panel, true);
-    
-    let animTime = getPanelSetting(panel, "animationTime");
-    let startTime = Date.now();
-    let startOpacity = panel.actor.opacity;
-    
-    if (state.indicator) {
-        let monitor = getMonitorGeometry(panel);
-        let heightOffset = getPanelSetting(panel, "heightOffset");
-        let panelCenterPos;
-        
-        if (state.location === "bottom" || state.location === "top") {
-            let adjustedOffset = state.location === "top" ? -heightOffset : heightOffset;
-            panelCenterPos = state.originalY + (panel.actor.height / 2) + adjustedOffset;
-            
-            let indicatorStartY = state.indicator.y;
-            let indicatorStartOpacity = state.indicator.opacity;
-            
-            state.animationTimer = Mainloop.timeout_add(16, function() {
-                let state = panelStates[panel.panelId];
-                if (!state || !state.isEnabled) return false;
-                if (!panel || !panel.actor) return false;
-                
-                let elapsed = Date.now() - startTime;
-                let progress = Math.min(elapsed / animTime, 1.0);
-                let eased = 1 - Math.pow(1 - progress, 3);
-                
-                try {
-                    panel.actor.opacity = startOpacity + (255 - startOpacity) * eased;
-                    if (state.indicator) {
-                        state.indicator.opacity = indicatorStartOpacity + (0 - indicatorStartOpacity) * eased;
-                        state.indicator.y = indicatorStartY + (panelCenterPos - indicatorStartY) * eased;
-                    }
-                } catch(e) {
-                    state.animationTimer = null;
-                    state.isShowing = false;
-                    return false;
-                }
-                
-                if (progress >= 1.0) {
-                    try {
-                        panel.actor.opacity = 255;
-                        if (state.indicator) {
-                            state.indicator.opacity = 0;
-                            state.indicator.y = panelCenterPos;
-                        }
-                    } catch(e) {}
-                    state.animationTimer = null;
-                    state.isShowing = false;
-                    return false;
-                }
-                return true;
-            });
-        } else if (state.location === "left" || state.location === "right") {
-            let adjustedOffset = state.location === "left" ? -heightOffset : heightOffset;
-            panelCenterPos = state.originalX + (panel.actor.width / 2) + adjustedOffset;
-            
-            let indicatorStartX = state.indicator.x;
-            let indicatorStartOpacity = state.indicator.opacity;
-            
-            state.animationTimer = Mainloop.timeout_add(16, function() {
-                let state = panelStates[panel.panelId];
-                if (!state || !state.isEnabled) return false;
-                if (!panel || !panel.actor) return false;
-                
-                let elapsed = Date.now() - startTime;
-                let progress = Math.min(elapsed / animTime, 1.0);
-                let eased = 1 - Math.pow(1 - progress, 3);
-                
-                try {
-                    panel.actor.opacity = startOpacity + (255 - startOpacity) * eased;
-                    if (state.indicator) {
-                        state.indicator.opacity = indicatorStartOpacity + (0 - indicatorStartOpacity) * eased;
-                        state.indicator.x = indicatorStartX + (panelCenterPos - indicatorStartX) * eased;
-                    }
-                } catch(e) {
-                    state.animationTimer = null;
-                    state.isShowing = false;
-                    return false;
-                }
-                
-                if (progress >= 1.0) {
-                    try {
-                        panel.actor.opacity = 255;
-                        if (state.indicator) {
-                            state.indicator.opacity = 0;
-                            state.indicator.x = panelCenterPos;
-                        }
-                    } catch(e) {}
-                    state.animationTimer = null;
-                    state.isShowing = false;
-                    return false;
-                }
-                return true;
-            });
-        }
-    } else {
-        state.animationTimer = Mainloop.timeout_add(16, function() {
-            let state = panelStates[panel.panelId];
-            if (!state || !state.isEnabled) return false;
-            if (!panel || !panel.actor) return false;
-            
-            let elapsed = Date.now() - startTime;
-            let progress = Math.min(elapsed / animTime, 1.0);
-            let eased = 1 - Math.pow(1 - progress, 3);
-            
-            try {
-                panel.actor.opacity = startOpacity + (255 - startOpacity) * eased;
-            } catch(e) {
-                state.animationTimer = null;
-                state.isShowing = false;
-                return false;
-            }
-            
-            if (progress >= 1.0) {
-                try {
-                    panel.actor.opacity = 255;
-                } catch(e) {}
-                state.animationTimer = null;
-                state.isShowing = false;
-                return false;
-            }
-            return true;
-        });
-    }
+    lgIndicator(panel, state, true);
+    lgEase(panel.actor, 'opacity', 255, getPanelSetting(panel, "animationTime"),
+           () => { state.isShowing = false; });
 }
 
 function hidePanel(panel) {
     if (isInEditMode) return;
     if (!panel || !panel.actor) return;
-    
+
     let state = panelStates[panel.panelId];
     if (!state || !state.isEnabled) return;
-    
     if (state.isHidden || state.isHiding) return;
-    
-    if (hasActiveMenus(panel)) {
-        return;
-    }
-    
+    if (hasActiveMenus(panel)) return;
+
     function hideTooltips(actor) {
         try {
-            if (actor.toString().includes('StLabel "Tooltip"') && actor.visible) {
-                actor.hide();
-            }
-            if (actor.get_children) {
-                actor.get_children().forEach(child => hideTooltips(child));
-            }
+            if (actor.toString().includes('StLabel "Tooltip"') && actor.visible) actor.hide();
+            if (actor.get_children) actor.get_children().forEach(child => hideTooltips(child));
         } catch(e) {}
     }
     hideTooltips(global.stage);
-    
     resetAllAppletZoom(panel);
-    
-    if (state.animationTimer) {
-        Mainloop.source_remove(state.animationTimer);
-        state.animationTimer = null;
-    }
-    
+
     state.isHiding = true;
     state.isShowing = false;
     state.lastCheckState = false;
-    
     liquidGlassPop(panel, false);
-    
-    try {
-        if (!panel._leftBox || !panel._centerBox || !panel._rightBox) return;
-        
-        if (state.location === "bottom" || state.location === "top") {
-            let [minWidth, leftWidth] = panel._leftBox.get_preferred_width(-1);
-            let [minWidth2, centerWidth] = panel._centerBox.get_preferred_width(-1);
-            let [minWidth3, rightWidth] = panel._rightBox.get_preferred_width(-1);
-            let contentWidth = leftWidth + centerWidth + rightWidth;
-            let panelPadding = 20;
-            state.lastWidth = Math.max(contentWidth + (panelPadding * 2), 50);
-        } else if (state.location === "left" || state.location === "right") {
-            let [minHeight, leftHeight] = panel._leftBox.get_preferred_height(-1);
-            let [minHeight2, centerHeight] = panel._centerBox.get_preferred_height(-1);
-            let [minHeight3, rightHeight] = panel._rightBox.get_preferred_height(-1);
-            let contentHeight = Math.max(leftHeight, centerHeight, rightHeight);
-            let panelPadding = 20;
-            state.lastHeight = Math.max(contentHeight + (panelPadding * 2), 40);
-        }
-    } catch(e) {
+
+    if (getPanelSetting(panel, "showIndicator")) {
+        if (state.indicator) updateIndicator(panel);
+        else createIndicator(panel);
+        lgIndicator(panel, state, false);
+    }
+
+    lgEase(panel.actor, 'opacity', 0, getPanelSetting(panel, "animationTime"), () => {
         state.isHiding = false;
+        if (hasActiveMenus(panel)) {
+            showPanel(panel);
+            return;
+        }
+        state.isHidden = true;
+        panel.actor.set_scale(0.0, 0.0);
+        lgSyncStrip(panel, state);
+    });
+}
+
+// ---- liquid-glass patch: watching the pointer only when something depends on it ----
+// The hidden dock is woken by a thin strip at its screen edge (an enter event, no polling). The
+// 100 ms watcher only runs while a shown dock may have to hide again, or a hide/show is pending.
+let lgWakeIds = [];
+
+function lgSyncStrip(panel, state) {
+    let wanted = state.isHidden && (state.location === "bottom" || state.location === "top");
+    if (!wanted) {
+        if (state.lgStrip) state.lgStrip.hide();
         return;
     }
-    
-    let animTime = getPanelSetting(panel, "animationTime");
-    let startTime = Date.now();
-    let startOpacity = panel.actor.opacity;
-    
-    if (getPanelSetting(panel, "showIndicator")) {
-        let monitor = getMonitorGeometry(panel);
-        let heightOffset = getPanelSetting(panel, "heightOffset");
-        let panelCenterPos;
-        
-        if (state.location === "bottom" || state.location === "top") {
-            let adjustedOffset = state.location === "top" ? -heightOffset : heightOffset;
-            panelCenterPos = state.originalY + (panel.actor.height / 2) + adjustedOffset;
-            
-            if (!state.indicator) {
-                createIndicator(panel);
-                if (state.indicator) {
-                    state.indicator.opacity = 0;
-                    state.indicator.y = panelCenterPos;
-                }
-            } else {
-                updateIndicator(panel);
-                state.indicator.opacity = 0;
-                state.indicator.y = panelCenterPos;
-            }
-            
-            let indicatorStartY = state.indicator ? state.indicator.y : panelCenterPos;
-            let indicatorStartOpacity = state.indicator ? state.indicator.opacity : 0;
-            
-            state.animationTimer = Mainloop.timeout_add(16, function() {
-                let state = panelStates[panel.panelId];
-                if (!state || !state.isEnabled) return false;
-                if (!panel || !panel.actor) return false;
-                
-                if (hasActiveMenus(panel) || isMouseOverDockOrMenus(panel)) {
-                    state.animationTimer = null;
-                    state.isHiding = false;
-                    state.isHidden = false;
-                    showPanel(panel);
-                    return false;
-                }
-                
-                let elapsed = Date.now() - startTime;
-                let progress = Math.min(elapsed / animTime, 1.0);
-                let eased = 1 - Math.pow(1 - progress, 3);
-                
-                try {
-                    panel.actor.opacity = startOpacity + (0 - startOpacity) * eased;
-                    if (state.indicator) {
-                        state.indicator.opacity = indicatorStartOpacity + (255 - indicatorStartOpacity) * eased;
-                        state.indicator.y = indicatorStartY + (state.indicatorOriginalY - indicatorStartY) * eased;
-                    }
-                } catch(e) {
-                    state.animationTimer = null;
-                    state.isHiding = false;
-                    return false;
-                }
-                
-                if (progress >= 1.0) {
-                    try {
-                        panel.actor.opacity = 0;
-                        if (state.indicator) {
-                            state.indicator.opacity = 255;
-                            state.indicator.y = state.indicatorOriginalY;
-                        }
-                        state.isHidden = true;
-                        state.isHiding = false;
-                        if (!hasActiveMenus(panel)) {
-                            panel.actor.set_scale(0.0, 0.0);
-                        } else {
-                            state.isHidden = false;
-                            showPanel(panel);
-                        }
-                    } catch(e) {}
-                    state.animationTimer = null;
-                    return false;
-                }
-                return true;
-            });
-        } else if (state.location === "left" || state.location === "right") {
-            let adjustedOffset = state.location === "left" ? -heightOffset : heightOffset;
-            panelCenterPos = state.originalX + (panel.actor.width / 2) + adjustedOffset;
-            
-            if (!state.indicator) {
-                createIndicator(panel);
-                if (state.indicator) {
-                    state.indicator.opacity = 0;
-                    state.indicator.x = panelCenterPos;
-                }
-            } else {
-                updateIndicator(panel);
-                state.indicator.opacity = 0;
-                state.indicator.x = panelCenterPos;
-            }
-            
-            let indicatorStartX = state.indicator ? state.indicator.x : panelCenterPos;
-            let indicatorStartOpacity = state.indicator ? state.indicator.opacity : 0;
-            
-            state.animationTimer = Mainloop.timeout_add(16, function() {
-                let state = panelStates[panel.panelId];
-                if (!state || !state.isEnabled) return false;
-                if (!panel || !panel.actor) return false;
-                
-                if (hasActiveMenus(panel) || isMouseOverDockOrMenus(panel)) {
-                    state.animationTimer = null;
-                    state.isHiding = false;
-                    state.isHidden = false;
-                    showPanel(panel);
-                    return false;
-                }
-                
-                let elapsed = Date.now() - startTime;
-                let progress = Math.min(elapsed / animTime, 1.0);
-                let eased = 1 - Math.pow(1 - progress, 3);
-                
-                try {
-                    panel.actor.opacity = startOpacity + (0 - startOpacity) * eased;
-                    if (state.indicator) {
-                        state.indicator.opacity = indicatorStartOpacity + (255 - indicatorStartOpacity) * eased;
-                        state.indicator.x = indicatorStartX + (state.indicatorOriginalX - indicatorStartX) * eased;
-                    }
-                } catch(e) {
-                    state.animationTimer = null;
-                    state.isHiding = false;
-                    return false;
-                }
-                
-                if (progress >= 1.0) {
-                    try {
-                        panel.actor.opacity = 0;
-                        if (state.indicator) {
-                            state.indicator.opacity = 255;
-                            state.indicator.x = state.indicatorOriginalX;
-                        }
-                        state.isHidden = true;
-                        state.isHiding = false;
-                        if (!hasActiveMenus(panel)) {
-                            panel.actor.set_scale(0.0, 0.0);
-                        } else {
-                            state.isHidden = false;
-                            showPanel(panel);
-                        }
-                    } catch(e) {}
-                    state.animationTimer = null;
-                    return false;
-                }
-                return true;
-            });
-        }
-    } else {
-        state.animationTimer = Mainloop.timeout_add(16, function() {
-            let state = panelStates[panel.panelId];
-            if (!state || !state.isEnabled) return false;
-            if (!panel || !panel.actor) return false;
-            
-            if (hasActiveMenus(panel) || isMouseOverDockOrMenus(panel)) {
-                state.animationTimer = null;
-                state.isHiding = false;
-                state.isHidden = false;
-                showPanel(panel);
-                return false;
-            }
-            
-            let elapsed = Date.now() - startTime;
-            let progress = Math.min(elapsed / animTime, 1.0);
-            let eased = 1 - Math.pow(1 - progress, 3);
-            
-            try {
-                panel.actor.opacity = startOpacity + (0 - startOpacity) * eased;
-            } catch(e) {
-                state.animationTimer = null;
-                state.isHiding = false;
-                return false;
-            }
-            
-            if (progress >= 1.0) {
-                try {
-                    panel.actor.opacity = 0;
-                    state.isHidden = true;
-                    state.isHiding = false;
-                    if (!hasActiveMenus(panel)) {
-                        panel.actor.set_scale(0.0, 0.0);
-                    } else {
-                        state.isHidden = false;
-                        showPanel(panel);
-                    }
-                } catch(e) {}
-                state.animationTimer = null;
-                return false;
-            }
-            return true;
-        });
+    if (!state.lgStrip) {
+        state.lgStrip = new St.Widget({reactive: true, track_hover: true});
+        state.lgStrip.connect('enter-event', () => { lgWake(); return Clutter.EVENT_PROPAGATE; });
+        Main.layoutManager.addChrome(state.lgStrip,
+            {affectsStruts: false, affectsInputRegion: true, visibleInFullscreen: false});
+    }
+    let monitor = getMonitorGeometry(panel);
+    let pixels = Math.max(2, getPanelSetting(panel, "hoverPixels"));
+    let width = Math.min(Math.max(state.lastWidth || 200, getPanelSetting(panel, "minWidth") || 0), monitor.width - 40);
+    state.lgStrip.set_size(width, pixels);
+    state.lgStrip.set_position(Math.round(monitor.x + (monitor.width - width) / 2),
+        state.location === "top" ? monitor.y : monitor.y + monitor.height - pixels);
+    state.lgStrip.show();
+}
+
+function lgDestroyStrips() {
+    for (let id in panelStates) {
+        let state = panelStates[id];
+        if (!state.lgStrip) continue;
+        Main.layoutManager.removeChrome(state.lgStrip);
+        state.lgStrip.destroy();
+        state.lgStrip = null;
     }
 }
 
+function lgWake() {
+    if (!pointerWatcher && lgWakeIds.length)
+        pointerWatcher = Mainloop.timeout_add(100, lgWatchTick);
+}
+
+function lgStillWatching() {
+    return Main.panelManager.panels.some(panel => {
+        if (!panel || !panel.actor || !shouldApplyToPanel(panel)) return false;
+        let state = panelStates[panel.panelId];
+        if (!state || !state.isEnabled) return false;
+        if (state.isShowing || state.isHiding || state.hideDelayTimeout) return true;
+        if (state.isHidden) return false;
+        return getPanelSetting(panel, "autoHide") ||
+            (getPanelSetting(panel, "hideOnFullscreen") && hasMaximizedOrFullscreenWindow(panel));
+    });
+}
+
+function lgConnectWake() {
+    if (lgWakeIds.length) return;
+    let on = (object, signal) => lgWakeIds.push([object, object.connect(signal, () => lgWake())]);
+    on(global.display, 'notify::focus-window');
+    on(global.display, 'in-fullscreen-changed');
+    for (let signal of ['size-change', 'map', 'destroy', 'minimize', 'unminimize', 'switch-workspace'])
+        on(global.window_manager, signal);
+}
+
+function lgDisconnectWake() {
+    for (let [object, id] of lgWakeIds) object.disconnect(id);
+    lgWakeIds = [];
+}
+
 function disableAutoHide(indicatorStatus) {
+    lgDisconnectWake();
+    lgDestroyStrips();
     if (pointerWatcher) {
         Mainloop.source_remove(pointerWatcher);
         pointerWatcher = null;
@@ -2822,55 +2553,95 @@ function updateMenuPositions() {
 }
 
 function updateMenuPosition(panel, menu) {
-    if (isInEditMode || isTransitioningWorkspace) return true;
-    if (!panel || !panel.actor) return;
-    
-    let state = panelStates[panel.panelId];
-    if (!state) return;
-    
-    let heightOffset = getPanelSetting(panel, "heightOffset");
-    let adjustedOffset = state.location === "top" ? -heightOffset : heightOffset;
-    
-    Mainloop.timeout_add(1, function() {
-        try {
-            if (menu && !menu.is_finalized()) {
-                menu.y = menu.y + adjustedOffset;
-            }
-        } catch(e) {}
+    // liquid-glass patch: menu anchoring moved to Mac Dock FX
+}
+
+// liquid-glass patch: applets coming, going or changing width relayout the panel's three boxes,
+// so listen to that instead of asking twice a second. Checked once per burst, before the redraw.
+let lgSizeIds = [];
+let lgSizeLaterId = 0;
+
+function lgQueueSizeCheck() {
+    if (lgSizeLaterId) return;
+    lgSizeLaterId = Meta.later_add(Meta.LaterType.BEFORE_REDRAW, () => {
+        lgSizeLaterId = 0;
+        if (isInEditMode || isTransitioningWorkspace) return false;
+        Main.panelManager.panels.forEach(panel => {
+            if (!panel || !panel.actor || !shouldApplyToPanel(panel)) return;
+            let state = panelStates[panel.panelId];
+            if (!state || !state.isEnabled || state.isHidden) return;
+            try {
+                checkAndApplyStyle(panel, false, true);
+            } catch (e) { global.logError('centered dock: size check: ' + e); }
+        });
         return false;
     });
 }
 
 function startSizeMonitoring() {
-    sizeCheckTimeout = Mainloop.timeout_add(500, function() {
-        if (isInEditMode || isTransitioningWorkspace) return true;
-        
-        Main.panelManager.panels.forEach(panel => {
-            if (!shouldApplyToPanel(panel)) return;
-            if (!panel || !panel.actor) return;
-            
-            let state = panelStates[panel.panelId];
-            if (!state || !state.isEnabled) return;
-            
-            try {
-                if (!state.isHidden && (panel.actor.scale_x === 0.0 || panel.actor.scale_y === 0.0)) {
-                    showPanel(panel);
-                }
-                
-                if (state.lastOpacity !== undefined && state.lastOpacity === panel.actor.opacity) {
-                    if (panel.actor.opacity > 0 && panel.actor.opacity < 255) {
-                        panel.actor.opacity = state.isHidden ? 0 : 255;
-                    }
-                }
-                state.lastOpacity = panel.actor.opacity;
-                
-                if (!state.isHidden) {
-                    checkAndApplyStyle(panel, true, true);
-                }
-            } catch(e) {}
-        });
-        return true;
+    lgStopSizeMonitoring();
+    Main.panelManager.panels.forEach(panel => {
+        if (!panel || !panel.actor || !shouldApplyToPanel(panel)) return;
+        for (let box of [panel._leftBox, panel._centerBox, panel._rightBox]) {
+            if (box) lgSizeIds.push([box, box.connect('queue-relayout', lgQueueSizeCheck)]);
+        }
     });
+    lgQueueSizeCheck();
+}
+
+function lgStopSizeMonitoring() {
+    for (let [box, id] of lgSizeIds) { try { box.disconnect(id); } catch (e) {} }
+    lgSizeIds = [];
+    if (lgSizeLaterId) { Meta.later_remove(lgSizeLaterId); lgSizeLaterId = 0; }
+}
+
+// The dock's width follows a damped spring. Only Clutter margins and width change per frame: a
+// set_style per frame would restyle the panel and every applet each time.
+function lgStopWidth(state) {
+    if (state && state.widthAnim) state.widthAnim.finish();
+}
+
+function lgSpringWidth(panel, state, from, to, monitorWidth) {
+    let actor = panel.actor;
+    let place = margin => {
+        let m = Math.max(0, Math.round(margin));
+        actor.margin_left = m;
+        actor.margin_right = m;
+        actor.width = monitorWidth - 2 * m;
+    };
+    if (state.widthAnim) {                  // already moving: new target, same velocity
+        state.widthAnim.target = to;
+        place(state.widthAnim.x);
+        return;
+    }
+    let timeline = new Clutter.Timeline({duration: 1000, repeat_count: -1});
+    let anim = {x: from, v: 0, target: to, last: 0};
+    anim.finish = () => {
+        timeline.stop();
+        place(anim.target);
+        state.widthAnim = null;
+        state.isAnimating = false;
+    };
+    timeline.connect('new-frame', () => {
+        let now = GLib.get_monotonic_time();
+        let dt = anim.last ? Math.min((now - anim.last) / 1e6, 1 / 30) : 1 / 60;
+        anim.last = now;
+        for (let h = dt / 4, i = 0; i < 4; i++) {
+            anim.v += (-240 * (anim.x - anim.target) - 31 * anim.v) * h;
+            anim.x += anim.v * h;
+        }
+        if (Math.abs(anim.x - anim.target) < 0.3 && Math.abs(anim.v) < 6) anim.finish();
+        else place(anim.x);
+    });
+    state.widthAnim = anim;
+    state.isAnimating = true;
+    place(from);
+    timeline.start();
+}
+
+// Set the inline style only when it differs (Blur Cinnamon appends its own rules after ours)
+function lgSetStyle(panel, style) {
+    if (!(panel.actor.get_style() || '').startsWith(style)) panel.actor.set_style(style);
 }
 
 function checkAndApplyStyle(panel, forceApply, fromMonitor) {
@@ -2939,7 +2710,7 @@ function checkAndApplyStyle(panel, forceApply, fromMonitor) {
         return;
     }
 
-    if ((newWidth !== state.lastWidth || newHeight !== state.lastHeight || forceApply) && !state.isAnimating) {
+    if (newWidth !== state.lastWidth || newHeight !== state.lastHeight || (forceApply && !state.isAnimating)) {
         state.lastWidth = newWidth;
         state.lastHeight = newHeight;
         applyStyle(panel, forceApply);
@@ -2994,78 +2765,21 @@ function applyStyle(panel, forceApply) {
             let sizeDiff = Math.abs(state.previousWidth - desiredWidth);
             let paddingDiff = Math.abs((state.previousPadding || panelPadding) - totalPadding);
             
-            if ((sizeDiff > 5 || paddingDiff > 5) && !state.isHiding && !state.isShowing && state.previousWidth > 0) {
-                state.isAnimating = true;
-                let startMargin = (monitor.width - state.previousWidth) / 2;
-                let endMargin = desiredMargin;
-                let startPadding = state.previousPadding || panelPadding;
-                let endPadding = totalPadding;
-                let startTime = Date.now();
-                let duration = 200;
-                
-                if (state.marginAnimationTimer) {
-                    Mainloop.source_remove(state.marginAnimationTimer);
-                }
-                
-                state.marginAnimationTimer = Mainloop.timeout_add(16, function() {
-                    let state = panelStates[panel.panelId];
-                    if (!state || !state.isEnabled) return false;
-                    if (!panel || !panel.actor) return false;
-                    
-                    let elapsed = Date.now() - startTime;
-                    let progress = Math.min(elapsed / duration, 1.0);
-                    let eased = 1 - Math.pow(1 - progress, 3);
-                    
-                    let currentMargin = startMargin + (endMargin - startMargin) * eased;
-                    let currentPadding = Math.floor(startPadding + (endPadding - startPadding) * eased);
-                    
-                    try {
-                        panel.actor.set_style(
-                            'border-radius: ' + (state.location === "top" ? 14 : 18) + 'px;' /* liquid-glass patch */ +
-                            'padding: 0px ' + currentPadding + 'px;' +
-                            'margin-left: ' + currentMargin + 'px;' +
-                            'margin-right: ' + currentMargin + 'px;' +
-                            'border: 1px solid rgba(255, 255, 255, 0.22);' + 'box-shadow: 0 6px 22px rgba(0, 0, 0, 0.35);' + /* liquid-glass patch */
-                            'opacity: ' + transparency + ';'
-                        );
-                        panel.actor.opacity = savedOpacity;
-                        
-                        let targetY = state.originalY + adjustedOffset;
-                        if (panel.actor.y !== targetY && !state.lgRising) { /* liquid-glass: not while the dock slides */
-                            panel.actor.y = targetY;
-                        }
-                        if (panel.actor.x !== state.originalX) {
-                            panel.actor.x = state.originalX;
-                        }
-                        panel.actor.fixed_position_set = true;
-                    } catch(e) {
-                        state.marginAnimationTimer = null;
-                        state.isAnimating = false;
-                        return false;
-                    }
-                    
-                    if (progress >= 1.0) {
-                        state.marginAnimationTimer = null;
-                        state.previousWidth = desiredWidth;
-                        state.previousPadding = totalPadding;
-                        state.isAnimating = false;
-                        return false;
-                    }
-                    return true;
-                });
-            } else {
-                panel.actor.set_style(
-                    'border-radius: ' + (state.location === "top" ? 14 : 18) + 'px;' /* liquid-glass patch */ +
-                    'padding: 0px ' + totalPadding + 'px;' +
-                    'margin-left: ' + desiredMargin + 'px;' +
-                    'margin-right: ' + desiredMargin + 'px;' +
-                    'border: 1px solid rgba(255, 255, 255, 0.22);' + 'box-shadow: 0 6px 22px rgba(0, 0, 0, 0.35);' + /* liquid-glass patch */
-                    'opacity: ' + transparency + ';'
-                );
-                panel.actor.opacity = savedOpacity;
-                state.previousWidth = desiredWidth;
-                state.previousPadding = totalPadding;
-            }
+            let style = 'border-radius: ' + (state.location === "top" ? 17 : 18) + 'px;' /* liquid-glass patch */ +
+                'padding: 0px ' + totalPadding + 'px;' +
+                'margin-left: ' + desiredMargin + 'px;' +
+                'margin-right: ' + desiredMargin + 'px;' +
+                'border: 1px solid transparent; box-shadow: none;' + /* liquid-glass patch: the glass is the edge */
+                'opacity: ' + transparency + ';';
+            let animate = (state.widthAnim || sizeDiff > 5) && !state.isHiding && !state.isShowing && state.previousWidth > 0;
+            let fromMargin = state.widthAnim ? state.widthAnim.x : (monitor.width - state.previousWidth) / 2;
+            lgSetStyle(panel, style);
+            // liquid-glass patch: assigning a property cancels its running transition, which froze the
+            // dock at opacity 0 when a restyle landed during the fade in
+            if (!panel.actor.get_transition('opacity')) panel.actor.opacity = savedOpacity;
+            if (animate) lgSpringWidth(panel, state, fromMargin, desiredMargin, monitor.width);
+            state.previousWidth = desiredWidth;
+            state.previousPadding = totalPadding;
             
             let targetY = state.originalY + adjustedOffset;
             if (panel.actor.y !== targetY && !state.lgRising) { /* liquid-glass: not while the dock slides */
@@ -3092,73 +2806,15 @@ function applyStyle(panel, forceApply) {
             
             let sizeDiff = Math.abs(state.previousHeight - desiredHeight);
             
-            if (sizeDiff > 5 && !state.isHiding && !state.isShowing && state.previousHeight > 0) {
-                state.isAnimating = true;
-                let startMargin = (usableHeight - state.previousHeight) / 2;
-                let endMargin = desiredMargin;
-                let startTime = Date.now();
-                let duration = 200;
-                
-                if (state.marginAnimationTimer) {
-                    Mainloop.source_remove(state.marginAnimationTimer);
-                }
-                
-                state.marginAnimationTimer = Mainloop.timeout_add(16, function() {
-                    let state = panelStates[panel.panelId];
-                    if (!state || !state.isEnabled) return false;
-                    if (!panel || !panel.actor) return false;
-                    
-                    let elapsed = Date.now() - startTime;
-                    let progress = Math.min(elapsed / duration, 1.0);
-                    let eased = 1 - Math.pow(1 - progress, 3);
-                    
-                    let currentMargin = startMargin + (endMargin - startMargin) * eased;
-                    
-                    try {
-                        panel.actor.set_style(
-                            'border-radius: ' + (state.location === "top" ? 14 : 18) + 'px;' /* liquid-glass patch */ +
-                            'padding: ' + panelPadding + 'px 0px;' +
-                            'margin-top: ' + currentMargin + 'px;' +
-                            'margin-bottom: ' + currentMargin + 'px;' +
-                            'border: 1px solid rgba(255, 255, 255, 0.22);' + 'box-shadow: 0 6px 22px rgba(0, 0, 0, 0.35);' + /* liquid-glass patch */
-                            'opacity: ' + transparency + ';'
-                        );
-                        panel.actor.opacity = savedOpacity;
-                        
-                        let targetX = state.originalX + adjustedOffset;
-                        if (panel.actor.x !== targetX) {
-                            panel.actor.x = targetX;
-                        }
-                        if (panel.actor.y !== state.originalY) {
-                            panel.actor.y = state.originalY;
-                        }
-                        panel.actor.fixed_position_set = true;
-                    } catch(e) {
-                        state.marginAnimationTimer = null;
-                        state.isAnimating = false;
-                        return false;
-                    }
-                    
-                    if (progress >= 1.0) {
-                        state.marginAnimationTimer = null;
-                        state.previousHeight = desiredHeight;
-                        state.isAnimating = false;
-                        return false;
-                    }
-                    return true;
-                });
-            } else {
-                panel.actor.set_style(
-                    'border-radius: ' + (state.location === "top" ? 14 : 18) + 'px;' /* liquid-glass patch */ +
-                    'padding: ' + panelPadding + 'px 0px;' +
-                    'margin-top: ' + desiredMargin + 'px;' +
-                    'margin-bottom: ' + desiredMargin + 'px;' +
-                    'border: 1px solid rgba(255, 255, 255, 0.22);' + 'box-shadow: 0 6px 22px rgba(0, 0, 0, 0.35);' + /* liquid-glass patch */
-                    'opacity: ' + transparency + ';'
-                );
-                panel.actor.opacity = savedOpacity;
-                state.previousHeight = desiredHeight;
-            }
+            lgSetStyle(panel,
+                'border-radius: 18px;' + /* liquid-glass patch */
+                'padding: ' + panelPadding + 'px 0px;' +
+                'margin-top: ' + desiredMargin + 'px;' +
+                'margin-bottom: ' + desiredMargin + 'px;' +
+                'border: 1px solid transparent; box-shadow: none;' +
+                'opacity: ' + transparency + ';');
+            if (!panel.actor.get_transition('opacity')) panel.actor.opacity = savedOpacity;
+            state.previousHeight = desiredHeight;
             
             let targetX = state.originalX + adjustedOffset;
             if (panel.actor.x !== targetX) {
@@ -3195,6 +2851,8 @@ function disable() {
             });
         });
     } catch (e) {}
+    lgStopSizeMonitoring();
+    for (let id in panelStates) lgStopWidth(panelStates[id]);
     cleanupAllPanels();
     if (globalSettings) {
         globalSettings.finalize();

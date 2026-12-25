@@ -119,10 +119,19 @@ class Editor(Gtk.Application):
             "JSON.stringify(imports.ui.main.panelManager.panels.filter(p => p && p.panelPosition === 1)"
             ".map(p => { let b = p._centerBox; let [x, y] = b.get_transformed_position();"
             " return [Math.round(x) - 12, Math.round(p.actor.y) - 6, Math.round(b.width) + 24, Math.round(p.actor.height) + 12]; })[0] || null)")
+        # the same limit as the desklet: cards stay 12 px below the top bar's reserved strip
+        area = cinnamon_eval(
+            "JSON.stringify(global.workspace_manager.get_active_workspace()"
+            ".get_work_area_for_monitor(imports.ui.main.layoutManager.primaryIndex).y)")
+        top = area + 12 if area else 58
+        if items:
+            shift = max(0, top - min(it['y'] for it in items))
+            for it in items:
+                it['y'] += shift            # show them where the desktop does
         scr = Gdk.Screen.get_default()
         data = {'screen': [scr.get_width(), scr.get_height()],
                 'wallpaper': Gio.Settings.new('org.cinnamon.desktop.background').get_string('picture-uri'),
-                'top': 40, 'dock': dock, 'items': items, 'dirty': dirty}
+                'top': top, 'dock': dock, 'items': items, 'dirty': dirty}
         self.js('window.loadLayout(%s)' % json.dumps(data))
 
     def save(self, items):

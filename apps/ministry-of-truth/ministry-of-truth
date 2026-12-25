@@ -10,7 +10,7 @@ It has two faces:
 
 Short questions are answered locally. Requests that look like real software work (a project,
 an app, a game, a multi-file change, debugging a repo) are not sent to the 4B model at all: the
-app says so and offers OpenCode, Claude and ChatGPT, copying the prompt for you.
+app says so and offers other programs instead, copying the prompt for you.
 
 Only the GUI process is on demand. Ollama itself is a system service (see the README note); the
 model stays loaded for a few minutes after the first request.
@@ -136,45 +136,89 @@ QUESTION_RE = re.compile(r'\b(cara|gimana|bagaimana|jelaskan|apa itu|kenapa|meng
 EXPLICIT_RE = re.compile(r'\b(tolong|please|bantu|kerjakan|langsung)\b', re.I)
 
 CSS = b"""
-#ministry-bar { background: transparent; }
-#ministry-full { background: transparent; }
-.minitrue-panel {
-  /* liquid-glass: translucent tint + light rim + inner highlight + soft shadow.
-     Real backdrop blur/refraction is the compositor's job (Blur Cinnamon on Cinnamon);
-     the panel itself stays see-through. */
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.10) 0%, rgba(22, 22, 26, 0.55) 16%, rgba(18, 20, 26, 0.62) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  border-radius: 20px;
-  padding: 10px 12px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 18px 50px rgba(0, 0, 0, 0.45);
-}
-.minitrue-title { color: #f5f5f7; font-weight: 700; font-size: 11pt; }
-.minitrue-model { color: rgba(245, 245, 247, 0.55); font-size: 9pt; }
+#ministry-bar, #ministry-full { background: transparent; }
+/* The compositor's glass is the whole surface: no tint, rim or shadow of our own, which would
+   double it. The radius matches every other glass surface. */
+.minitrue-panel, .minitrue-full { background: transparent; }
+.minitrue-panel { border-radius: 18px; padding: 12px 14px; }
+.minitrue-full { padding: 12px 14px; }
+/* no compositor blur to read against: paint a plain backdrop instead */
+.minitrue-panel.solid, .minitrue-full.solid { background-color: rgba(24, 24, 28, 0.95); }
+.minitrue-panel, .minitrue-full { color: #f5f5f7; }
+.minitrue-title { font-weight: 700; font-size: 11pt; }
+.minitrue-model, .minitrue-hint { color: rgba(245, 245, 247, 0.88); font-size: 9pt; }
 .minitrue-entry {
-  background-color: rgba(255, 255, 255, 0.07);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 13px;
+  background: rgba(0, 0, 0, 0.22);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 12px;
+  box-shadow: none;
   padding: 8px 12px;
-  color: #f5f5f7;
+  color: #ffffff;
   font-size: 12pt;
 }
-.minitrue-entry:focus { border-color: rgba(10, 132, 255, 0.85); }
-.minitrue-answer { color: #e8e8ed; font-size: 10.5pt; }
+.minitrue-entry:focus { border-color: rgba(10, 132, 255, 0.90); }
+.minitrue-answer { font-size: 10.5pt; }
 .minitrue-btn {
-  background-color: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(0, 0, 0, 0.22);
+  border: 1px solid transparent;
   border-radius: 9px;
-  padding: 4px 9px;
+  box-shadow: none;
+  padding: 4px 10px;
   color: #f5f5f7;
   font-size: 9.5pt;
 }
-.minitrue-btn:hover { background-color: rgba(255, 255, 255, 0.16); }
-.minitrue-btn.primary { background-color: #0a84ff; border-color: transparent; color: #ffffff; }
-.minitrue-hint { color: rgba(245, 245, 247, 0.5); font-size: 9pt; }
-.minitrue-full { background: linear-gradient(180deg, rgba(255,255,255,0.08) 0%, rgba(22,22,26,0.55) 12%, rgba(16,18,24,0.62) 100%); border: 1px solid rgba(255,255,255,0.14); }
-.minitrue-text { background-color: transparent; color: #e8e8ed; font-size: 11pt; }
-.minitrue-text text { background-color: transparent; }
+.minitrue-btn:hover { background: rgba(0, 0, 0, 0.34); }
+.minitrue-btn:active { background: rgba(0, 0, 0, 0.46); }
+/* long answers are read here, so the conversation sits in the same shallow well as the entry */
+.minitrue-well { background-color: rgba(0, 0, 0, 0.44); border-radius: 12px; }
+.minitrue-text, .minitrue-text text { background-color: transparent; color: #f5f5f7; }
+.minitrue-text { font-size: 11pt; }
+
+/* light appearance */
+.solid.light { background-color: rgba(248, 248, 250, 0.96); }
+.light, .light .minitrue-btn, .light .minitrue-text, .light .minitrue-text text { color: #1d1d1f; }
+.light .minitrue-model, .light .minitrue-hint { color: rgba(29, 29, 31, 0.86); }
+.light .minitrue-entry { background: rgba(255, 255, 255, 0.55); border-color: rgba(0, 0, 0, 0.14); color: #1d1d1f; }
+.light .minitrue-entry:focus { border-color: rgba(10, 132, 255, 0.90); }
+.light .minitrue-btn { background: rgba(0, 0, 0, 0.08); }
+.light .minitrue-well { background-color: rgba(255, 255, 255, 0.55); }
+.light .minitrue-btn:hover { background: rgba(0, 0, 0, 0.14); }
+.light .minitrue-btn:active { background: rgba(0, 0, 0, 0.20); }
 """
+
+WM_CLASS = 'Ministry-of-truth'     # what the window manager sees; Blur Cinnamon matches on it
+
+
+def compositor_glass():
+    """True when Blur Cinnamon will draw glass behind our windows."""
+    if 'cinnamon' not in os.environ.get('XDG_CURRENT_DESKTOP', 'X-Cinnamon').lower():
+        return False
+    try:
+        source = Gio.SettingsSchemaSource.get_default()
+        if not source.lookup('org.cinnamon', True):
+            return False
+        if 'BlurCinnamon@klangman' not in Gio.Settings.new('org.cinnamon').get_strv('enabled-extensions'):
+            return False
+        path = os.path.join(GLib.get_user_config_dir(), 'cinnamon', 'spices', 'BlurCinnamon@klangman',
+                            'BlurCinnamon@klangman.json')
+        with open(path, encoding='utf-8') as f:
+            settings = json.load(f)
+        if not settings['enable-window-effects']['value']:
+            return False
+        return any(row.get('enabled') and row.get('application') in (WM_CLASS, APP_ID + '.desktop')
+                   for row in settings['windows-inclusion-list']['value'])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def light_appearance():
+    """glass-appearance switches the GTK theme name: LiquidGlass light means light surfaces."""
+    theme = ''
+    source = Gio.SettingsSchemaSource.get_default()
+    if source and source.lookup('org.cinnamon.desktop.interface', True):
+        theme = Gio.Settings.new('org.cinnamon.desktop.interface').get_string('gtk-theme')
+    theme = theme or Gtk.Settings.get_default().get_property('gtk-theme-name') or ''
+    return 'light' in theme.lower()
 
 
 def load_config():
@@ -202,29 +246,29 @@ def classify(text):
     """Return (complex, reason). Conservative: questions about how to build stay local."""
     t = text.strip().lower()
     if len(t) > 900 and ('traceback' in t or '```' in t or 'error' in t):
-        return True, 'teks panjang / error'
+        return True, 'long text or an error log'
     for rx in COMPLEX_RE:
         if not rx.search(t):
             continue
         # "gimana cara buat aplikasi" is a question, not a request to build it now.
         if QUESTION_RE.search(t) and not EXPLICIT_RE.search(t):
             continue
-        return True, 'minta dibuatkan proyek / perubahan multi-file'
+        return True, 'a whole project or changes in many files'
     return False, ''
 
 
 def escalation_text(reason):
     why = (' (%s)' % reason) if reason else ''
-    return ('Ini kelihatannya tugas yang butuh harness lebih kuat%s. Model lokal minitrue (4B) nggak cocok '
-            'buat proyek/multi-file. Buka OpenCode untuk langsung dikerjakan, atau Claude/GPT untuk '
-            'diskusi. Prompt-mu sudah saya copy ke clipboard.' % why)
+    return ('This looks like a job for a stronger tool%s. The local minitrue model (4B) is not made for '
+            'projects with many files. Open OpenCode to start on it, or a chat app to talk it through. '
+            'Your prompt is on the clipboard.' % why)
 
 
 def ollama_error(exc):
     msg = str(exc)
     if isinstance(exc, urllib.error.URLError):
-        msg = 'Ollama tidak bisa dihubungi di %s. Cek `systemctl status ollama`.' % load_config()['endpoint']
-    return 'Gagal menghubungi model: %s' % msg
+        msg = 'Ollama does not answer at %s. Check `systemctl status ollama`.' % load_config()['endpoint']
+    return 'Could not reach the model: %s' % msg
 
 
 def chat_once(cfg, messages, stream=True):
@@ -317,6 +361,7 @@ class Ministry(Gtk.Application):
         self.full_view = None
         self.full_entry = None
         self.full_scroll = None
+        self.light = False
         self._install_css()
 
     def do_shutdown(self):
@@ -367,6 +412,33 @@ class Ministry(Gtk.Application):
         if visual:
             win.set_visual(visual)
         win.set_app_paintable(True)
+        win.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK)
+        win.connect('enter-notify-event', self._on_pointer_in)
+
+    def _on_pointer_in(self, win, event):
+        """The shell cannot see the pointer over our window: tell it, so the glass can answer."""
+        bus = self.get_dbus_connection()
+        if bus and event.detail != Gdk.NotifyType.INFERIOR:    # not when coming back from a child
+            bus.emit_signal(None, '/org/liquidglass/Glass', 'org.liquidglass.Glass', 'PointerEntered', None)
+        return False
+
+    def _surface(self, win, panel, cls):
+        """Style the window's root box: clear over compositor glass, painted otherwise."""
+        context = panel.get_style_context()
+        context.add_class(cls)
+        self.light = light_appearance()
+        if self.light:
+            context.add_class('light')
+        if not (win.get_screen().is_composited() and compositor_glass()):
+            context.add_class('solid')
+
+    def _log_tags(self, buf):
+        table = buf.get_tag_table()
+        if not table.lookup('user'):
+            buf.create_tag('user', weight=Pango.Weight.BOLD,
+                           foreground='#0a5fbf' if self.light else '#9ccaff')
+        if not table.lookup('assistant'):
+            buf.create_tag('assistant')
 
     def _place_bar(self):
         if not self.bar or not self.bar.get_visible():
@@ -386,12 +458,11 @@ class Ministry(Gtk.Application):
         win.set_keep_above(True)
         win.set_skip_taskbar_hint(True)
         win.set_skip_pager_hint(True)
-        win.set_type_hint(Gdk.WindowTypeHint.DIALOG)
         self._transparent(win)
         win.set_default_size(760, -1)
 
         panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        panel.get_style_context().add_class('minitrue-panel')
+        self._surface(win, panel, 'minitrue-panel')
         win.add(panel)
 
         head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -406,7 +477,7 @@ class Ministry(Gtk.Application):
         panel.pack_start(head, False, False, 0)
 
         self.bar_entry = Gtk.Entry()
-        self.bar_entry.set_placeholder_text('Tanya minitrue…  (Enter kirim, Esc tutup)')
+        self.bar_entry.set_placeholder_text('Ask minitrue…')
         self.bar_entry.get_style_context().add_class('minitrue-entry')
         self.bar_entry.connect('activate', lambda *_: self._send(self.bar_entry))
         panel.pack_start(self.bar_entry, False, False, 0)
@@ -436,7 +507,7 @@ class Ministry(Gtk.Application):
             self.bar_actions.pack_start(self._btn(label, cb), False, False, 0)
         panel.pack_start(self.bar_actions, False, False, 0)
 
-        hint = Gtk.Label(label='Enter kirim  ·  Esc tutup  ·  Ctrl+Enter jendela penuh')
+        hint = Gtk.Label(label='Enter sends  ·  Esc closes  ·  Ctrl+Enter opens the full window')
         hint.get_style_context().add_class('minitrue-hint')
         panel.pack_start(hint, False, False, 0)
 
@@ -476,25 +547,23 @@ class Ministry(Gtk.Application):
         win.set_icon_name('liquid-glass-eye-symbolic')
         self._transparent(win)
         win.connect('destroy', lambda *_: setattr(self, 'full', None))
+        # the title bar is the window's one name and close button
+        win.connect('delete-event', lambda *_: self._close_full() or True)
 
         panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        panel.get_style_context().add_class('minitrue-full')
+        self._surface(win, panel, 'minitrue-full')
         win.add(panel)
 
         head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        title = Gtk.Label(label='Ministry of Truth')
-        title.get_style_context().add_class('minitrue-title')
-        model = Gtk.Label(label=self.cfg['model'] + ' · lokal')
+        model = Gtk.Label(label=self.cfg['model'] + ' · local')
         model.get_style_context().add_class('minitrue-model')
-        head.pack_start(title, False, False, 8)
         head.pack_start(model, False, False, 0)
-        head.pack_end(self._btn('×', self._close_full), False, False, 8)
         head.pack_end(self._btn('Bar', lambda: self.show_window('bar')), False, False, 0)
         head.pack_end(self._btn('New', self.new_chat), False, False, 0)
         head.pack_end(self._btn('OpenCode', self.open_opencode), False, False, 0)
         head.pack_end(self._btn('Claude', self.open_claude), False, False, 0)
         head.pack_end(self._btn('ChatGPT', self.open_chatgpt), False, False, 0)
-        panel.pack_start(head, False, False, 8)
+        panel.pack_start(head, False, False, 0)
 
         self.full_view = Gtk.TextView()
         self.full_view.set_editable(False)
@@ -508,17 +577,16 @@ class Ministry(Gtk.Application):
         self.full_scroll = Gtk.ScrolledWindow()
         self.full_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.full_scroll.add(self.full_view)
+        self.full_scroll.get_style_context().add_class('minitrue-well')
         panel.pack_start(self.full_scroll, True, True, 0)
 
         self.full_entry = Gtk.Entry()
-        self.full_entry.set_placeholder_text('Tanya minitrue…  (Enter kirim)')
+        self.full_entry.set_placeholder_text('Ask minitrue…  (Enter sends)')
         self.full_entry.get_style_context().add_class('minitrue-entry')
         self.full_entry.connect('activate', lambda *_: self._send(self.full_entry))
-        panel.pack_start(self.full_entry, False, False, 8)
+        panel.pack_start(self.full_entry, False, False, 0)
 
-        buf = self.full_view.get_buffer()
-        buf.create_tag('user', weight=Pango.Weight.BOLD, foreground='#7ab8ff')
-        buf.create_tag('assistant', foreground='#e8e8ed')
+        self._log_tags(self.full_view.get_buffer())
         self._render_log()
 
         self.full = win
@@ -635,10 +703,7 @@ class Ministry(Gtk.Application):
             self.bar_answer.set_text('')
         if self.full_view:
             buf = self.full_view.get_buffer()
-            if not buf.get_tag_table().lookup('user'):
-                buf.create_tag('user', weight=Pango.Weight.BOLD, foreground='#7ab8ff')
-            if not buf.get_tag_table().lookup('assistant'):
-                buf.create_tag('assistant', foreground='#e8e8ed')
+            self._log_tags(buf)
             if buf.get_char_count():
                 buf.insert(buf.get_end_iter(), '\n\n')
             buf.insert_with_tags_by_name(buf.get_end_iter(), 'You\n', 'user')
@@ -650,8 +715,7 @@ class Ministry(Gtk.Application):
         if complex_task:
             msg = escalation_text(reason)
             self.log.append(('assistant', msg))
-            self._append_full(msg, 'assistant')
-            self._set_answer(msg)
+            self._set_answer(msg)          # also writes it to the full window, once
             self._show_actions(True)
             self.copy_prompt(silent=True)
             return
@@ -665,8 +729,8 @@ class Ministry(Gtk.Application):
         def done():
             self._set_busy(False)
             if not self.answer.strip():
-                self._set_answer('(model tidak mengembalikan teks)')
-                self.log.append(('assistant', '(model tidak mengembalikan teks)'))
+                self._set_answer('(the model returned no text)')
+                self.log.append(('assistant', '(the model returned no text)'))
             else:
                 self.messages.append({'role': 'assistant', 'content': self.answer})
                 self.log.append(('assistant', self.answer))
@@ -704,7 +768,7 @@ class Ministry(Gtk.Application):
         cb.set_text(self.last_user, -1)
         cb.store()
         if not silent and self.bar_answer and not self.busy:
-            self.bar_answer.set_text('Prompt dicopy. Tempel di OpenCode/Claude/ChatGPT.')
+            self.bar_answer.set_text('Prompt copied. Paste it where you need it.')
 
     def open_opencode(self):
         self.copy_prompt(silent=True)

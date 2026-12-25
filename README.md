@@ -1,123 +1,239 @@
-# Liquid Glass for Linux Mint Cinnamon
+![Linux Mint 1984](docs/banner.png)
 
-A macOS Tahoe / iOS "Liquid Glass" look for **Linux Mint 22.3 with Cinnamon 6.6 (X11)**, built on top of an existing install: nothing was reinstalled, and the desktop environment, kernel and drivers were not replaced. Everything is user-level except a few changes marked **sudo**.
+# Linux Mint 1984
 
-This is a personal setup for one machine (Ryzen 5 2600, RX 580, 1366×768 @ 59.86 Hz), documented so that every change can be repeated or undone. The install scripts in `scripts/` expect the project at `~/liquid-glass-project`. Every change, with its rollback, is in [CHANGELOG.md](CHANGELOG.md); versions and sources are in [INVENTORY.md](INVENTORY.md); the full story is in [SUMMARY.md](SUMMARY.md).
+A look for Linux Mint 22.3 (Cinnamon 6.6, X11), inspired by Orwell's *Nineteen Eighty-Four* and built on liquid glass. It adds a floating glass top bar and dock, glass menus, an eye on the menu button that watches the pointer, live wallpapers and a StandBy clock. Everything `install.sh` writes goes into your home folder, and `uninstall.sh` puts back what was there.
 
-## What it includes
+The project was first called Liquid Glass for Linux Mint Cinnamon. File names under `extensions/` and the `@liquid-glass` UUIDs keep that name, so existing installs keep working.
 
-| Part | What it does | Built from |
+![The desktop](docs/images/desktop.png)
+
+![Control Center on glass](docs/images/menu.png)
+
+![The wallpaper picker](docs/images/wallpapers.png)
+
+![The moods of the menu eye](docs/eye-sheet.png)
+
+## Requirements
+
+It was built on one machine (AMD RX 580, 1366x768 screen). Wayland is not supported.
+
+| Needed | Version or note | Used for |
 |---|---|---|
-| Glass blur | Panels, menus, OSD and tooltips with a (dynamic) Liquid Glass effect | Blur Cinnamon 2.7.1 (Spices) |
-| Top bar | Floating glass pill at the top centre: menu, clock, status icons. Maximized windows stay below it | Cinnamon panel + Centered Cinnamon Dock + Mac Dock FX |
-| Dock | Floating glass pill at the bottom centre, 10 px above the edge, icons centred. Hides over maximized/fullscreen windows and comes back up with a small spring when the pointer touches the bottom edge; sinks again 2.67 s after the pointer leaves | Centered Cinnamon Dock 1.2 + **our patch** |
-| Dock effects | macOS-style magnification (icons grow upward, neighbours spread; paused while the dock moves), launch bounce, dots under open apps, StandBy/Sleep buttons in the power dialog | **Mac Dock FX** (`extensions/mac-dock-fx@liquid-glass`, written here) |
-| Minimize | macOS genie: the window funnels into its own dock icon, fades at the icon end; restore is the exact reverse | Magic Lamp (klangman) + **our patch** (`extensions/magic-lamp-patched.js`) |
-| Window motion | Open, close, maximize, unmaximize and tiling on one set of cubic-bezier curves; maximize reveals the window instead of stretching its contents | **Glass Motion** (`extensions/glass-motion@liquid-glass`, written here) |
-| Menu eye | The menu button is an eye after Orwell's *1984*: the pupil follows the pointer anywhere on screen, it blinks, sweeps like a surveillance camera when you stop moving, dilates when the pointer comes close and narrows when you hover it. Clicking glares red (Bill Cipher). While a game runs it turns into a bored, half-lidded eye with more blinks and a slow left-right glance every 30 s, until the menu opens or the pointer really moves. Tooltip: BIG BROTHER IS WATCHING YOU | **Big Brother Eye** (`extensions/big-brother-eye@liquid-glass`, written here) |
-| Lock screen | Glass pill password field, round avatar, glass buttons, large Inter clock | `~/.config/gtk-3.0/gtk.css` (lock screen only), screensaver settings |
-| One glass style | Dock, top bar, menus, Control Center, notifications, OSD and tooltips share the same glass, light rim, corners and shadow | `theme/liquidglass-overrides.css`, Blur Cinnamon |
-| Themes | **Light and Dark.** Apps and windows: MacTahoe-Light / MacTahoe-Dark (also for GTK4/libadwaita apps). Shell: `LiquidGlass-Light` / `LiquidGlass-Dark` | MacTahoe-gtk-theme, `theme/liquidglass-overrides*.css`, `glass-appearance` |
-| Windows | 12 px rounded corners with shadow, wobbly windows, traffic-light buttons on the left (macOS order) | Rounded Corners 1.0.2, Compiz Windows Effect |
-| Cursor and icons | macOS-style cursor, app and status icons | WhiteSur cursors, WhiteSur-dark icon theme |
-| Spotlight | **Super+Space** opens the menu with search focused | Cinnamon menu hotkey |
-| Alt+Tab | A row of app icons on glass, like macOS | Cinnamon switcher (`icons`) + theme |
-| Control Center | Wi-Fi, Do Not Disturb, Night Light, Gaming Mode, Microphone, Appearance (light/dark), StandBy, Sleep, Screenshot, Display, Wallpaper, Settings, volume | **Control Center** (`applets/control-center@liquid-glass`, written here) |
-| StandBy | Full-screen clock with 6 faces (Liquid Glass; glass Widgets with calendar, now playing and CPU/RAM/GPU; Glass Dial; Analog; Bold; Aurora). Appears after 15 idle minutes; after 1 hour the PC really **sleeps** | `glass-standby`, `glass-idle` (written here) |
-| Desktop widgets | Clock, calendar, system (CPU, RAM, GPU/CPU temperature, disk), now playing with controls, LocalSend (drop files on it to send them). Arranged in the **Widgets** app (menu, dock, or right-click a widget → Edit widgets…). Glass, follows light/dark, runs inside Cinnamon (no extra process) | **Glass Widgets** (`desklets/glass-widgets@liquid-glass`) + `apps/glass-widgets-editor` (written here) |
-| LocalSend widget | A Glass Widgets card like the others (same glass, added and moved in the **Widgets** app): drop files or folders on it and they open in LocalSend's Send page; click it to pick files. Drops work over maximized apps too: while a drag is going on, a small helper puts a drop target exactly over the card, above all windows | Glass Widgets + **glass-localsend-drop** (`scripts/glass-localsend-drop`, written here), LocalSend 1.19 |
-| Ministry of Truth | An on-demand local assistant named **minitrue**. Click the **Ministry of Truth** widget (or press **Super+G**) for a Spotlight-style keyboard bar; `Ctrl+Enter` opens the full conversation window. Short questions are answered by Ollama `minitrue` (an alias of `qwen3.5:4b`); project / multi-file work is handed to OpenCode, Claude or ChatGPT with the prompt copied. The card's minitrue eye (spiked crown, corner horns) tracks the pointer, blinks 60% of the time and turns pink with a visible shake while an answer streams; the crown rides down with the upper lid on every blink and squint, then floats back up, so the lashes follow the eye as in the sketch. Nothing starts at login, and the model leaves RAM 3 minutes after the last question | **Ministry of Truth** (`apps/ministry-of-truth`, written here), Ollama |
-| Windows shortcuts | Win+Shift+S, Win+L, Win+M, Win+Tab, Ctrl+Shift+Esc and more (see below) | gsettings + **Windows Keys** (`extensions/windows-keys@liquid-glass`, written here) |
-| Gaming | Heavy effects switch off while a game runs (GameMode); the dock never shows over a fullscreen game | `glass-profile` + `~/.config/gamemode.ini` |
+| Linux Mint, Cinnamon, X11 | 22.3, 6.6 | everything |
+| [Blur Cinnamon](https://github.com/klangman/BlurCinnamon) | 2.7.1 exactly | the glass |
+| Centered Cinnamon Dock (Spices) | 1.2 | the dock and the floating bar |
+| Magic Lamp Effect (Spices) | 5.6 folder, version 1.0.0 | minimize into the dock |
+| [MacTahoe GTK theme](https://github.com/vinceliuice/MacTahoe-gtk-theme) | Dark and Light, in `~/.themes` | app, window and shell themes |
+| [WhiteSur icons](https://github.com/vinceliuice/WhiteSur-icon-theme) and [cursors](https://github.com/vinceliuice/WhiteSur-cursors) | `WhiteSur`, `WhiteSur-dark`, `WhiteSur-cursors` | icons and pointer |
+| Rounded Corners, Compiz windows effect (Spices) | optional | window corners, wobbly windows |
+
+Packages:
+
+```bash
+sudo apt install ffmpeg zenity gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+    python3-gi-cairo python3-xlib gir1.2-webkit2-4.1
+```
+
+ffmpeg and GStreamer are for GIF and video wallpapers, zenity for the file dialog, WebKit for StandBy and the Widgets app. Three parts need more:
+
+| Part | Needs |
+|---|---|
+| Gaming Mode switching by itself | `gamemode` |
+| LocalSend card | [LocalSend](https://localsend.org) unpacked in `~/.local/opt/localsend_app` |
+| Ministry of Truth | [Ollama](https://ollama.com) with a model named `minitrue` |
+
+## Install
+
+1. In System Settings > Extensions, download and enable Blur Cinnamon, Centered Cinnamon Dock and Magic Lamp Effect.
+2. Install the MacTahoe theme and the WhiteSur icons and cursors as their pages describe.
+3. Set up two panels. The bottom one holds the grouped window list and becomes the dock. The top one holds the menu, the clock and the status icons. Turn panel auto-hide off.
+4. Run the installer.
+
+```bash
+git clone https://github.com/Nandaffa631/linux-mint-1984
+cd linux-mint-1984
+./install.sh --dry-run    # only says what would change
+./install.sh
+```
+
+5. Restart Cinnamon (Ctrl+Alt+Esc).
+6. Add the Control Center applet (System Settings > Applets) and the Glass Widgets desklet (System Settings > Desklets).
+7. Run `glass-appearance dark` (or `light`) to select the themes and icons. Pick `WhiteSur-cursors` in System Settings > Themes.
+
+The installer copies the programs, extensions, applet and desklet, builds the `LiquidGlass-Dark` and `LiquidGlass-Light` shell themes, patches the three third-party extensions, writes the dock and glass settings and enables its own extensions. It can be run again at any time. A third-party file in a version it does not know is left alone, and it says so. It adds a lock screen style only if you have no `~/.config/gtk-3.0/gtk.css` of your own.
+
+The installer does not set up panels, add the applet or desklet, or set Cinnamon's keyboard shortcuts.
+
+After installing, the computer shows StandBy after 15 idle minutes and sleeps after 60. See [StandBy and sleep](#standby-and-sleep) to change that.
+
+## Uninstall
+
+```bash
+./uninstall.sh --dry-run          # only says what would be restored
+./uninstall.sh                    # back to how it was before the first install
+./uninstall.sh --list             # the backups there are
+./uninstall.sh --to backup-NAME   # undo from that backup on
+```
+
+Backups are in `~/.local/state/mint1984/`. A file you changed after installing is copied aside before it is restored. A third-party extension that changed since the install, for example through an update, is not touched. Your copied wallpapers stay in `~/.local/share/glass-wallpaper`. Restart Cinnamon afterwards.
+
+## What is included
+
+| Part | What it does | Where |
+|---|---|---|
+| Glass | One recipe for dock, bar, menus, tooltips, notifications, OSD, Alt+Tab, widgets and dialogs | `extensions/blur-cinnamon-patched`, `scripts/glass-preset` |
+| Dock | Centered pill, icons grow under the pointer, launch hop, dots under open apps, hides over maximised windows | `extensions/mac-dock-fx@liquid-glass`, dock patch |
+| Top bar | A pill that floats below the screen edge and leans towards the pointer | `extensions/mac-dock-fx@liquid-glass` |
+| Motion | The glass sways and ripples when you click or something lands, then stops | `extensions/mac-dock-fx@liquid-glass` |
+| Window animations | Open, close, maximize, tile; minimize into the dock icon | `extensions/glass-motion@liquid-glass`, Magic Lamp patch |
+| Menu eye | An eye on the menu button, see below | `extensions/big-brother-eye@liquid-glass` |
+| Wallpapers | Three live scenes, your own pictures, GIFs and videos, a picker | `extensions/glass-wallpaper@liquid-glass`, `scripts/glass-wallpaper` |
+| Session | StandBy, sleep and the LocalSend drop target without waiting helper programs | `extensions/glass-session@liquid-glass` |
+| Control Center | Quick switches and volume | `applets/control-center@liquid-glass` |
+| Widgets | Clock, calendar, system, now playing, LocalSend, Ministry of Truth | `desklets/glass-widgets@liquid-glass`, `apps/glass-widgets-editor` |
+| StandBy | Full screen clock with six faces | `scripts/glass-standby`, `standby/` |
+| Ministry of Truth | A small local helper on Ollama | `apps/ministry-of-truth` |
+| Windows shortcuts | A few keys Cinnamon has no setting for | `extensions/windows-keys@liquid-glass` |
+| Themes | Light and dark | `theme/` |
+| Tests | Run without touching the desktop | `tests/` |
+
+### The menu eye
+
+The pupil follows the pointer anywhere on the screen. It blinks, opens wider when the pointer is near, and looks around if the pointer stays still while you type. It turns red and frowns while the menu is open, and goes half-lidded while Gaming Mode is on. It stops after five seconds without input, when it is covered and on the lock screen.
 
 ## Everyday use
 
-**Keyboard**
+### Keyboard
+
+These work after installing. Super is the Windows key.
 
 | Keys | Action |
 |---|---|
-| Super | App menu |
-| Super+Space / Win+S | Search apps (Spotlight style) |
-| Super+D | Show the desktop (same as the button at the right end of the top bar); press again to bring the windows back |
-| Super+G | Ministry of Truth quick bar (local minitrue; `Ctrl+Enter` for the full window) |
-| Win+Shift+S / PrtSc | Screenshot of an area to the clipboard |
-| Win+PrtSc / Alt+PrtSc | Full screen to a file / active window to the clipboard |
-| Win+L | Lock the screen |
-| Win+W | Show the desktop widgets |
-| Win+R / Win+I / Win+A | Run dialog / Settings / Control Center |
-| Win+↑ / Win+↓ | Maximize / restore, then minimize |
-| Win+M / Win+Shift+M | Minimize all / bring them back |
-| Win+Tab / Ctrl+Win+←→ | All windows / switch workspace |
-| Ctrl+Shift+Esc | System Monitor (Task Manager) |
-| Super+Alt+L | Looking Glass (Cinnamon's debugger) |
+| Super | App menu (Cinnamon default) |
+| Super+D | Show the desktop (Cinnamon default) |
+| Super+Down | Restore the window, or minimize it |
+| Super+M / Super+Shift+M | Minimize all / bring them back |
+| Super+A | Control Center (add the applet first) |
+| Super+I | System Settings |
+| Ctrl+Shift+Esc | System Monitor |
+| Ctrl+Alt+Esc | Restart Cinnamon, for when the screen is stuck |
 
-Ctrl+Alt+Esc is **not** an everyday shortcut: it restarts Cinnamon when the screen gets stuck (see "Troubleshooting").
+The reference machine also has the keys below. The installer does not set them. Set them in System Settings > Keyboard, or read and run `scripts/history/stage31-windows-keys.sh`, which expects the repository in `~/liquid-glass-project`.
 
-**Commands**
+| Keys | Action |
+|---|---|
+| Super+Space / Super+S | Search apps |
+| Super+Shift+S / PrtSc | Screenshot of an area to the clipboard |
+| Super+PrtSc / Alt+PrtSc | Whole screen to a file / window to the clipboard |
+| Super+L | Lock the screen |
+| Super+W | Show the desktop widgets |
+| Super+R | Run dialog |
+| Super+Up | Maximize |
+| Super+Tab / Ctrl+Super+Left or Right | All windows / switch workspace |
+| Super+Alt+L | Looking Glass, Cinnamon's debugger |
 
-- **Glass style:** `glass-preset ziuus` (stronger edge refraction with colour fringing, active) or `glass-preset classic` (the earlier look).
-- **Light / dark:** the **Appearance** button in Control Center, or `glass-appearance light | dark | toggle`. Apps, windows, panels, dock, menus, notifications and the glass tint all switch. The lock screen stays dark.
-- **StandBy and Sleep:**
-  - **Power dialog** (menu → power button): Cancel · **StandBy** · **Sleep** · Restart · Shut Down.
-  - **StandBy** (Control Center or the menu): full-screen clock. Left/right arrows or scroll change the face; any other key, a click or moving the mouse leaves.
-  - **Sleep** (Control Center), the same as Suspend: the PC really sleeps. Press a key to wake it, then unlock.
-  - Automatic: 15 idle minutes → StandBy; 1 hour → Sleep. Skipped while a video plays, a game runs, a window is fullscreen, Gaming Mode is on, or Steam is downloading. Times are in `~/.config/glass-standby/config.json`.
-- **Control Center:** the two-toggle icon at the top right. Every button is a real control. Bluetooth and brightness are left out on purpose (no Bluetooth on this PC; a desktop monitor's brightness cannot be set from here).
-- **Gaming Mode:** on automatically for games started with `gamemoderun %command%` (Steam launch option); switch it on by hand in Control Center for other games and off again afterwards. While on: no blur, rounded corners or window animations, fullscreen games run without the compositor, and the dock stays away. From a terminal: `glass-profile status | gaming | daily`.
-- **Ministry of Truth:** the **Ministry of Truth** desktop widget, the menu/dock launcher, or **Super+G** opens the bar. Type a question, `Enter` sends, `Esc` closes, `Ctrl+Enter` opens the full window. It answers short things locally as **minitrue** and, for a project or multi-file change, offers **OpenCode / Claude / ChatGPT** and copies your prompt instead of trying the 4B model. `ministry-of-truth --unload` frees the model from RAM immediately; `ministry-of-truth --classify "…"` shows how a request would be treated.
+### Appearance
 
-## Steam games (Proton)
+```bash
+glass-appearance light | dark | toggle | status
+glass-preset 1984 | liquid | classic | original | status
+```
 
-1. Right-click the game → **Properties → Compatibility** → tick *Force the use of a specific Steam Play compatibility tool* → **Proton Experimental**. If the game misbehaves, try a stable Proton.
-2. **General → Launch Options:** `gamemoderun %command%`.
-3. Compatibility reports: https://www.protondb.com
+`1984` is the default glass, `liquid` is stronger, `classic` is softer, and `original` returns the values from before the first switch.
 
-Games with EA Javelin anti-cheat (for example skate.) do not run on Linux.
+### Wallpapers
+
+Open the picker from the Wallpaper tile in Control Center, from "Choose Wallpaper…" in the desktop's right-click menu, or with `glass-wallpaper pick`. Add a file with the plus tile or drag it onto the picker. Left and Right move, Enter chooses, Delete removes one of your own, Esc closes.
+
+```bash
+glass-wallpaper set NAME|FILE    # a live scene, one of yours, or a new file
+glass-wallpaper list
+glass-wallpaper import FILE      # add without showing it
+glass-wallpaper next
+glass-wallpaper pause | resume
+glass-wallpaper status
+glass-wallpaper doctor           # why it is, or is not, showing
+glass-wallpaper remove ID        # restore ID brings it back for a while
+```
+
+The live scenes are `searchlights`, `iris` and `smoke`, each with a day and a night version. A picture of yours that you set from anywhere (the picker, System Settings, the file manager) is copied to `~/.local/share/glass-wallpaper`, so it survives a restart, a moved file or an unplugged drive. Pictures that come with Mint are used where they are, and nothing is copied while the wallpaper slideshow is on. GIFs and videos are converted once; only the first 20 seconds are used, at 30 frames a second or less.
+
+Live wallpapers stand still under a maximised or full screen window, on the lock screen, in Gaming Mode and when animations are off. The login screen is not changed.
+
+### StandBy and sleep
+
+Start StandBy with `glass-standby`, the Control Center tile or the button in the power dialog. Left and Right or the scroll wheel change the face. Any other key, a click or moving the mouse leaves. The power dialog's Suspend button is renamed Sleep.
+
+The automatic StandBy and sleep do not happen while a video or app blocks idle, a full screen window is focused or Gaming Mode is on. Sleep also waits for large downloads. The times are in `~/.config/glass-standby/config.json`:
+
+```json
+{ "standby_min": 15, "sleep_min": 60 }
+```
+
+0 means never. The same file holds `face` and `ignore_inhibitors`, a list of apps whose sleep blockers are ignored.
+
+### Gaming Mode
+
+Turns off blur, rounded corners and window animations and lets full screen games skip the compositor. Switch it in Control Center or with `glass-profile gaming | daily | status`.
+
+To switch it by itself for GameMode games, put this in `~/.config/gamemode.ini` with your own home folder in place of `HOMEDIR`, and set the Steam launch option `gamemoderun %command%`:
+
+```ini
+[custom]
+start=HOMEDIR/.local/bin/glass-profile gaming
+end=HOMEDIR/.local/bin/glass-profile daily
+```
+
+### Widgets and Ministry of Truth
+
+Arrange widgets in the Widgets app (`glass-widgets-editor`, or right-click a widget and choose "Edit widgets…"). Drop files on the LocalSend card to send them.
+
+Ministry of Truth answers short questions with a local model. Give any Ollama model you have the name it looks for with `ollama cp MODEL minitrue`. Open it from its widget, from the menu or with `ministry-of-truth --bar`; bind that command to a key if you want one (the reference machine uses Super+G). Enter sends, Ctrl+Enter opens the full window, Esc closes. For project-sized requests it copies your prompt so you can paste it into another program. `ministry-of-truth --unload` frees the model's memory.
+
+## Memory and CPU
+
+Measured on the reference machine (Ryzen 5 2600, RX 580, 1366x768) for the Cinnamon process with everything on. Memory is its proportional share (PSS), CPU is the share of one core.
+
+| State | Memory | CPU |
+|---|---|---|
+| Idle, still wallpaper | 194 MB after a start, 226 MB after a long test session | 1 to 2% |
+| Live wallpaper visible | 216 MB | 37 to 42% |
+
+Two background programs that older versions kept running (26 MB together) are gone; the session extension starts them only when they are needed. Windows that redraw all the time, such as a video or a spinner, cost more with glass on screen, because the glass above them is drawn again too. `bash scripts/ram-report.sh` shows the numbers for your machine.
 
 ## Troubleshooting
 
-| Problem | Fix |
+| Problem | What to do |
 |---|---|
-| The desktop hangs or looks wrong | **Ctrl+Alt+Esc** restarts Cinnamon; windows stay open |
-| Cinnamon crashed into "fallback mode" | Click **Yes / Restart Cinnamon** in the dialog |
-| Turn off the dock effects | Menu → Extensions → disable *Mac Dock FX* |
-| Turn off wobbly windows | Disable it in Extensions and **immediately** press Ctrl+Alt+Esc (leaving it without a restart once crashed Cinnamon) |
-| The dock shows over a game | Make sure the game is really fullscreen, or switch Gaming Mode on |
-| The dock only fades instead of rising | Cinnamon's own panel auto-hide was probably switched back on in Panel settings. Run `gsettings set org.cinnamon panels-autohide "['1:false', '2:false']"` (the dock handles hiding itself). `phase6-verify.sh` checks this too |
-| Changed dock settings do nothing | The dock reads its settings only when it loads: restart Cinnamon once (`scripts/restart-cinnamon.sh` or Ctrl+Alt+Esc). Do not reload the dock extension on its own (see CHANGELOG, Stages 32b–35) |
-| GPU fan at full speed after sleep | Handled by `/usr/lib/systemd/system-sleep/liquid-glass-gpu-fan`. Check `journalctl -b -t liquid-glass-gpu-fan` |
-| Sleep does not happen (black screen for a moment, then back) | Usually a device refuses to sleep: `journalctl -b \| grep -i "failed to suspend"`. A dead Seagate disk (ST9500325AS) is already ignored via `/etc/udev/rules.d/90-liquid-glass-ignore-dead-disk.rules` |
-| Dock effects gone after a Spices update of the dock | The update replaced our patch. Copy `extensions/centered-cinnamon-dock-patched.js` to `~/.local/share/cinnamon/extensions/centered-cinnamon-dock@mostlynick3/6.4/extension.js`, then Ctrl+Alt+Esc |
+| The desktop hangs or looks wrong | Ctrl+Alt+Esc restarts Cinnamon; windows stay open |
+| No glass | Check that Blur Cinnamon 2.7.1 is enabled, and run `glass-profile status` |
+| The installer says a version is unknown | The extension was updated by Spices. The installer leaves it as it is, and the matching patch is missing until the project supports that version |
+| Dock or bar effects are gone after a Spices update | Run `./install.sh` again and read its notes |
+| The dock only fades instead of rising | Turn panel auto-hide off in the panel settings |
+| Changed dock settings do nothing | Restart Cinnamon |
+| Turn off the dock and bar effects | Disable Mac Dock FX in System Settings > Extensions |
+| Turning off wobbly windows | After disabling it, press Ctrl+Alt+Esc at once; leaving it has crashed Cinnamon |
+| The wallpaper is missing or does not move | `glass-wallpaper doctor` |
+| The computer sleeps when it should not | Set `sleep_min` to 0, and see `~/.cache/glass-idle.log` |
 
-## Memory
+## More documents
 
-The idle desktop (no apps open) uses about **1.1 GB** with every effect on. The big users are the apps themselves (a browser with video, the Claude desktop app). Services this PC does not need were switched off; printing still works because CUPS starts on demand. To undo that: `bash ~/liquid-glass-project/scripts/stage26-ram-trim-rollback.sh`.
+[CHANGELOG.md](CHANGELOG.md) lists what changed for users. [INVENTORY.md](INVENTORY.md) lists components and versions. Older material is kept in [docs/build-journal.md](docs/build-journal.md), [docs/SUMMARY.md](docs/SUMMARY.md) and [docs/PHASE2_DESIGN.md](docs/PHASE2_DESIGN.md).
 
-Ministry of Truth does not add an idle process. Its GUI only exists while the bar or the full window is open, and Ollama keeps `minitrue` (qwen3.5:4b, about 3.1 GB) loaded for 3 minutes after the last question; after that the RAM is released. The Ollama service itself stays enabled (a few MB) so the first question does not need `sudo`.
+## Credits and licences
 
-## Going back
+| Work | Author | Licence | How it is used |
+|---|---|---|---|
+| [Blur Cinnamon](https://github.com/klangman/BlurCinnamon) | Kevin Langman (klangman); lens code partly from [Blur My Shell](https://github.com/aunetx/blur-my-shell) by Aurélien Hamy and contributors | GPL-3.0 | patched files in `extensions/blur-cinnamon-patched` |
+| [Magic Lamp Effect](https://github.com/klangman/CinnamonMagicLamp) | Kevin Langman, port of [compiz-alike-magic-lamp-effect](https://github.com/hermes83/compiz-alike-magic-lamp-effect) by Mauro Pepe | GPL-3.0 | `extensions/magic-lamp-patched.js` |
+| [Centered Cinnamon Dock](https://github.com/mostlynick3/centered-cinnamon-dock) | mostlynick3 | no licence file in the Spices package | `extensions/centered-cinnamon-dock-patched.js` |
+| [MacTahoe GTK theme](https://github.com/vinceliuice/MacTahoe-gtk-theme) | vinceliuice | MIT | installed by you; the shell themes are built from it |
+| [WhiteSur icons](https://github.com/vinceliuice/WhiteSur-icon-theme) and [cursors](https://github.com/vinceliuice/WhiteSur-cursors) | vinceliuice | GPL-3.0 | installed by you |
+| [Rounded Corners](https://github.com/klangman/CinnamonRoundedCorners) | Kevin Langman | GPL-3.0 | optional |
+| Compiz windows effect | hermes83 | GPL-3.0 | optional |
+| [Inter](https://rsms.me/inter) | Rasmus Andersson | OFL | clock font |
+| [ziuus/liquid-glass](https://github.com/ziuus/liquid-glass) | ziuus | MIT | its shader recipe guided an early glass preset |
+| [macos-tahoe-linux-mint](https://github.com/Sarthak-Cyb3r/macos-tahoe-linux-mint) | Sarthak-Cyb3r | MIT | widget style borrowed |
 
-Three levels, lightest first:
-
-1. **One part:** every row in [CHANGELOG.md](CHANGELOG.md) has its own *Rollback* column.
-2. **All desktop settings:** the Stage 0 backup and the restore commands at the end of the CHANGELOG ("Restore commands for the Stage 0 backup"). Tested.
-3. **The whole system:** Timeshift snapshots `2026-11-26_18-01-02` (before any change) and `2026-11-26_18-44-15` (before Steam).
-
-The `backup/`, `screenshots/`, `reports/` and `downloads/` folders exist only on the machine; they are not in this repository (personal data and third-party archives).
-
-## Folder map
-
-| Path | Contents |
-|---|---|
-| `CHANGELOG.md` | Every change, with how to undo it |
-| `INVENTORY.md` | Every component: version, source, location, and what was left out |
-| `SUMMARY.md` | Everything in one file: results, components, all stages, problems found |
-| `PHASE2_DESIGN.md` | The original design and why each component was chosen |
-| `extensions/`, `applets/`, `desklets/`, `apps/`, `standby/`, `theme/` | Code written for this project and the patched copies of third-party extensions |
-| `scripts/` | Every stage installer (with rollback), tests and diagnostics, including `phase6-verify.sh` |
-
-Read-only health check of the whole setup:
-
-```bash
-bash ~/liquid-glass-project/scripts/phase6-verify.sh
-```
+Patched files keep the licence of the work they come from. The repository as a whole has no licence file yet.

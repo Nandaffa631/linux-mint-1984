@@ -160,8 +160,14 @@ class CinnamonMagicLamp {
       global.get_window_actors().forEach((actor) => { this.destroyActorEffect(actor); });
    }
 
+   // liquid-glass patch: helper windows of a few pixels (Sticky Notes keeps a 1x1 one) have nothing to animate
+   lgTooSmall(actor) {
+      let [width, height] = actor.get_size();
+      return width < 24 || height < 24;
+   }
+
    _minimize(e, actor) {
-      if (Main.overview.visible) {
+      if (Main.overview.visible || this.lgTooSmall(actor)) {
          //Main.wm._shellwm.original_completed_minimize(actor);
          return;
       }
@@ -189,7 +195,7 @@ class CinnamonMagicLamp {
    _unminimize(e, actor) {
       actor.show();
 
-      if (Main.overview.visible) {
+      if (Main.overview.visible || this.lgTooSmall(actor)) {
          //Main.wm._shellwm.original_completed_unminimize(actor);
          return;
       }
@@ -408,7 +414,8 @@ class AbstractCommonMagicLampEffect extends Clutter.DeformEffect {
       this.set_n_tiles(this.X_TILES, this.Y_TILES);
 
       // liquid-glass patch: the genie part is eased in on_tick_elapsed (lgEase); a restore gets an extra jelly settle.
-      let lgGenie = this.DURATION + (this.monitor.width * this.monitor.height) / (this.window.width * this.window.height);
+      // The area term is a few ms for real windows; unbounded it reached 17 minutes for a 1x1 helper window.
+      let lgGenie = this.DURATION + Math.min(120, (this.monitor.width * this.monitor.height) / (this.window.width * this.window.height));
       let lgTotal = lgGenie + (this.isMinimizeEffect ? 0 : this.DURATION * LG_SETTLE);
       this.lgGenieFrac = lgGenie / lgTotal;
       this.lgWobble = 0;

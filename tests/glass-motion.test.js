@@ -1,0 +1,276 @@
+// Springs, the frame ticker, the bar and dock maths and the glass sway, without a shell.
+// Run: cjs tests/glass-motion.test.js
+const GLib = imports.gi.GLib;
+const System = imports.system;
+const ROOT = GLib.path_get_dirname(GLib.path_get_dirname(System.programPath));
+imports.searchPath.unshift(ROOT + '/extensions/mac-dock-fx@liquid-glass');
+
+const errors = [];
+globalThis.global = { logError: e => errors.push(String(e)), settings: { get_boolean: () => true } };
+globalThis.require = path => imports[path.replace('./', '')];   // Cinnamon provides this to extensions
+
+const { Spring, Stretch, PRESETS } = imports.spring;
+const { Ticker } = imports.ticker;
+const M = imports.maths;
+const { Sway } = imports.sway;
+
+let failed = 0, count = 0;
+function test(name, fn) {
+    count++;
+    try { fn(); print('ok   ' + name); }
+    catch (e) { failed++; print('FAIL ' + name + ': ' + e.message + '\n' + e.stack); }
+}
+function check(cond, what) { if (!cond) throw new Error(what); }
+const near = (a, b, eps, what) => check(Math.abs(a - b) <= eps, `${what}: ${a} != ${b}`);
+
+// runs a spring to rest at 60 Hz
+function settle(spring, dt = 1 / 60) {
+    let t = 0, low = spring.x, high = spring.x;
+    while (spring.step(dt)) {
+        t += dt;
+        low = Math.min(low, spring.x);
+        high = Math.max(high, spring.x);
+        check(t < 5, 'never settles');
+    }
+    return { t, low, high };
+}
+
+test('every preset lands exactly on its target within 1.5 s', () => {
+    for (const name in PRESETS) {
+        const s = new Spring(name, 0, 0.001);
+        s.to(1);
+        const r = settle(s);
+        check(s.x === 1 && s.v === 0 && !s.moving, name + ' not exactly at rest');
+        check(r.t < 1.5, `${name} took ${r.t.toFixed(2)} s`);
+    }
+});
+
+test('a retarget keeps the velocity, so nothing jumps', () => {
+    const s = new Spring('hover', 0);
+    s.to(100);
+    for (let i = 0; i < 6; i++) s.step(1 / 60);
+    const x = s.x, v = s.v;
+    s.to(-50);
+    check(s.x === x && s.v === v, 'retarget moved the spring');
+    s.step(1 / 60);
+    check(s.x > x - 20, 'turned around at once instead of carrying on');
+});
+
+test('a stalled frame cannot blow a spring up', () => {
+    const s = new Spring('magnify', 1);
+    s.to(1.55);
+    s.step(10);
+    check(s.x > 0.9 && s.x < 1.7, 'x = ' + s.x);
+});
+
+test('frame rate does not change where a spring is', () => {
+    const a = new Spring('settle', 0), b = new Spring('settle', 0);
+    a.to(200); b.to(200);
+    for (let i = 0; i < 12; i++) a.step(1 / 60);
+    for (let i = 0; i < 6; i++) b.step(1 / 30);
+    near(a.x, b.x, 2, '60 Hz against 30 Hz');
+});
+
+test('the gliding pill stretches forward, then both edges arrive', () => {
+    const p = new Stretch();
+    p.set(0, 40);
+    p.to(200, 240);
+    let longest = 0;
+    for (let i = 0; i < 120; i++) { p.step(1 / 60); longest = Math.max(longest, p.b.x - p.a.x); }
+    check(longest > 55, 'did not stretch: ' + longest);
+    check(p.a.x === 200 && p.b.x === 240, 'did not arrive');
+});
+
+// ---- ticker -----------------------------------------------------------------------------------
+function fakeClock() {
+    const env = { now: 0, made: 0, frame: null, running: false };
+    env.makeTimeline = () => {
+        env.made++;
+        return {
+            connect: (_, fn) => { env.frame = fn; return 1; },
+            disconnect: () => { env.frame = null; },
+            start: () => { env.running = true; },
+            stop: () => { env.running = false; },
+        };
+    };
+    env.tick = (seconds = 1 / 60) => { env.now += seconds; if (env.frame) env.frame(); };
+    env.ticker = new Ticker({ now: () => env.now, makeTimeline: env.makeTimeline });
+    return env;
+}
+
+test('the ticker runs only while a job moves', () => {
+    const env = fakeClock();
+    check(!env.ticker.running && env.made === 0, 'a timeline before any job');
+    let left = 3;
+    env.ticker.add('a', () => --left > 0);
+    check(env.running, 'not started');
+    env.tick(); env.tick(); env.tick();
+    check(!env.running && !env.ticker.running && !env.ticker.busy, 'still ticking at rest');
+});
+
+test('dt starts at the first delivered frame and is clamped', () => {
+    const env = fakeClock(), seen = [];
+    env.ticker.add('a', dt => { seen.push(dt); return seen.length < 3; });
+    env.tick(0.5);          // a busy main loop before the first frame
+    env.tick(0.2);
+    env.tick(0.01);
+    near(seen[0], 1 / 60, 1e-9, 'first frame');
+    near(seen[1], 1 / 30, 1e-9, 'stall');
+    near(seen[2], 0.01, 1e-9, 'normal frame');
+});
+
+test('a broken job is dropped and logged once, the others go on', () => {
+    const env = fakeClock();
+    errors.length = 0;
+    let good = 0;
+    for (let i = 0; i < 3; i++) {
+        env.ticker.add('bad', () => { throw new Error('boom'); });
+        env.ticker.add('good', () => ++good < 100);
+        env.tick();
+    }
+    check(errors.length === 1, 'logged ' + errors.length);
+    check(good === 3, 'the good job stopped');
+    env.ticker.stop();
+    check(!env.running, 'stop leaves it running');
+});
+
+// ---- geometry ---------------------------------------------------------------------------------
+test('magnification: full under the pointer, smooth to 1 at the reach', () => {
+    near(M.magnifyScale(0, 100, 1.55), 1.55, 1e-9, 'centre');
+    near(M.magnifyScale(50, 100, 1.55), 1.275, 1e-9, 'half way');
+    check(M.magnifyScale(100, 100, 1.55) === 1 && M.magnifyScale(-300, 100, 1.55) === 1, 'outside');
+    check(M.magnifyScale(99.9, 100, 1.55) - 1 < 1e-5, 'a step at the edge');
+    near(M.magnifyScale(-30, 100, 1.55), M.magnifyScale(30, 100, 1.55), 1e-12, 'symmetry');
+});
+
+test('scaled icons never overlap and the row stays centred', () => {
+    const widths = [50, 50, 50, 50, 50], scales = [1, 1.2, 1.55, 1.2, 1];
+    const shifts = M.spreadShifts(scales, widths);
+    for (let i = 1; i < 5; i++) {
+        const prev = (i - 1) * 50 + 25 + shifts[i - 1] + 25 * scales[i - 1];
+        const here = i * 50 + 25 + shifts[i] - 25 * scales[i];
+        near(here - prev, 0, 1e-9, 'gap between ' + (i - 1) + ' and ' + i);
+    }
+    near(shifts[0], -shifts[4], 1e-9, 'centred');
+    check(M.spreadShifts([1, 1], [50, 50]).every(s => s === 0), 'at rest');
+});
+
+test('bar width is content sized and stays on the screen', () => {
+    check(M.barWidth([44, 65, 119], 12, 1366) === 252, 'content');
+    check(M.barWidth([2000], 12, 1366) === 1326, 'too wide');
+    check(M.barWidth([0], 12, 1366) === 24, 'empty');
+    check(M.centredX(0, 1366, 252) === 557, 'centred');
+    check(M.centredX(1366, 1920, 300) === 2176, 'second monitor');
+});
+
+test('a width change springs without overshoot and stays centred on the way', () => {
+    const s = new Spring('settle', 252, 0.25);
+    s.to(420);
+    let last = s.x, frames = 0;
+    while (s.step(1 / 60)) {
+        check(s.x >= last && s.x <= 420.5, 'not monotonic: ' + s.x);
+        const w = Math.round(s.x), x = M.centredX(0, 1366, w);
+        near(x + w / 2, 683, 0.5, 'centre');
+        last = s.x;
+        check(++frames < 120, 'too slow');
+    }
+    check(s.x === 420, 'end');
+});
+
+test('the lean is bounded and the hop starts and ends on the ground', () => {
+    check(M.lean(0, 500, 300, 2) === -2 && M.lean(2000, 500, 300, 2) === 2, 'bounds');
+    check(M.lean(650, 500, 300, 2) === 0 && M.lean(10, 0, 0, 2) === 0, 'centre');
+    check(M.hop(0, 20, 0.4) === 0 && M.hop(0.4, 20, 0.4) === 0, 'ground');
+    near(M.hop(0.2, 20, 0.4), 20, 1e-9, 'apex');
+});
+
+// ---- sway -------------------------------------------------------------------------------------
+function fakeGlass() {
+    const glass = { sets: [], resets: 0 };
+    const effect = { set_sway: v => glass.sets.push(v), reset_sway: () => glass.resets++ };
+    const viewport = { _blurCinnamonVisibleRect: [100, 200, 300, 400], get_effect: () => effect,
+                       connect: () => 1, disconnect: () => {} };
+    glass.actor = { _lgViewport: viewport, get_parent: () => null };
+    return glass;
+}
+
+test('a sway is visible, stays under 9 px and returns to rest within a second or so', () => {
+    const env = fakeClock(), sway = new Sway(env.ticker), glass = fakeGlass();
+    sway.kick(glass.actor, { x: 250, y: 260, amplitude: 9, bendY: 400 });
+    let frames = 0;
+    while (env.ticker.busy) { env.tick(); check(++frames < 150, 'still swaying after 2.5 s'); }
+    check(glass.resets === 1 && !env.running, 'not reset to rest');
+    const peak = Math.max(...glass.sets.map(v => Math.abs(v.sway_by)));
+    check(peak > 2 && peak < 9, 'bend ' + peak);
+    check(glass.sets[0].sway_w0x === 150 && glass.sets[0].sway_w0y === 60, 'ripple in glass coordinates');
+});
+
+test('no glass, no sway, no frames', () => {
+    const env = fakeClock(), sway = new Sway(env.ticker);
+    sway.kick({ get_parent: () => null }, { amplitude: 5 });
+    check(env.made === 0, 'a timeline for nothing');
+});
+
+test('disabling resets every swaying surface', () => {
+    const env = fakeClock(), sway = new Sway(env.ticker), glass = fakeGlass();
+    sway.kick(glass.actor, { amplitude: 5 });
+    env.tick();
+    sway.disable();
+    check(glass.resets === 1 && !env.running, 'left bent');
+});
+
+// ---- hover ------------------------------------------------------------------------------------
+function hoverBench() {
+    const env = fakeClock(), glass = fakeGlass(), handlers = new Map();
+    let pointer = [0, 0], nextId = 0;
+    globalThis.global.get_pointer = () => pointer;
+    Object.assign(glass.actor, {
+        get_transformed_position: () => [100, 200], get_transformed_size: () => [300, 400],
+        connect: (name, fn) => { handlers.set(++nextId, [name, fn]); return nextId; },
+        disconnect: id => handlers.delete(id),
+    });
+    const sway = new Sway(env.ticker, () => env.now);
+    const kicks = [], kick = sway.kick.bind(sway);
+    sway.kick = (actor, options) => { kicks.push(options); kick(actor, options); };
+    const emit = (name, x, y) => {
+        pointer = [x, y];
+        for (const [signal, fn] of [...handlers.values()]) if (signal === name) fn();
+    };
+    const settleAll = () => { let n = 0; while (env.ticker.busy) { env.tick(); check(++n < 200, 'still moving'); } };
+    return { env, glass, sway, kicks, emit, handlers, settleAll, ripples: () => kicks.filter(k => k.amplitude > 0) };
+}
+
+test('entering a surface ripples it once, however many children the pointer crosses', () => {
+    const b = hoverBench();
+    b.sway.hover(b.glass.actor);
+    b.emit('enter-event', 110, 210);
+    b.env.now += 0.01;
+    b.emit('motion-event', 130, 210);       // 2000 px/s
+    for (let i = 0; i < 20; i++) {          // child to child: leave and enter bubble up, still inside
+        b.emit('leave-event', 140 + i, 250);
+        b.emit('enter-event', 140 + i, 250);
+        b.emit('motion-event', 141 + i, 250);
+    }
+    check(b.ripples().length === 1, 'ripples: ' + b.ripples().length);
+    check(b.ripples()[0].amplitude === 4, 'amplitude');
+    const push = b.kicks.find(k => k.bendX !== undefined);
+    check(push.bendX === 70 && push.bendY === 0, 'push follows the pointer, clamped: ' + push.bendX);
+    b.settleAll();
+    check(b.glass.resets === 1 && !b.env.running, 'not back to exactly zero');
+});
+
+test('leaving and coming back ripples again, and a closed surface stops listening', () => {
+    const b = hoverBench();
+    const stop = b.sway.hover(b.glass.actor);
+    b.emit('enter-event', 110, 210);
+    b.emit('leave-event', 50, 210);
+    b.emit('enter-event', 120, 210);
+    check(b.ripples().length === 2, 'ripples: ' + b.ripples().length);
+    b.settleAll();
+    check(b.glass.resets === 1, 'not back to exactly zero');
+    stop();
+    check(b.handlers.size === 0, 'still connected');
+});
+
+print(`${count - failed}/${count} passed`);
+System.exit(failed ? 1 : 0);
