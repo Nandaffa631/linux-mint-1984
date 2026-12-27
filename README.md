@@ -229,11 +229,13 @@ Two background programs that older versions kept running (26 MB together) are go
 
 ## Credits and licences
 
+Linux Mint 1984 is under the [MIT License](LICENSE). The three patched extensions below stay under the GPL-3.0 of the work they come from, changes included; [NOTICE](NOTICE) names the files.
+
 | Work | Author | Licence | How it is used |
 |---|---|---|---|
 | [Blur Cinnamon](https://github.com/klangman/BlurCinnamon) | Kevin Langman (klangman); lens code partly from [Blur My Shell](https://github.com/aunetx/blur-my-shell) by Aurélien Hamy and contributors | GPL-3.0 | 2.7.1 unchanged in `third-party`, patched files in `extensions/blur-cinnamon-patched` |
 | [Magic Lamp Effect](https://github.com/klangman/CinnamonMagicLamp) | Kevin Langman, port of [compiz-alike-magic-lamp-effect](https://github.com/hermes83/compiz-alike-magic-lamp-effect) by Mauro Pepe | GPL-3.0 | `extensions/magic-lamp-patched.js` |
-| [Centered Cinnamon Dock](https://github.com/mostlynick3/centered-cinnamon-dock) | mostlynick3 | no licence file in the Spices package | `extensions/centered-cinnamon-dock-patched.js` |
+| [Centered Cinnamon Dock](https://github.com/linuxmint/cinnamon-spices-extensions/tree/master/centered-cinnamon-dock@mostlynick3) | mostlynick3 | GPL-3.0 | `extensions/centered-cinnamon-dock-patched.js` |
 | [MacTahoe GTK theme](https://github.com/vinceliuice/MacTahoe-gtk-theme) | vinceliuice | MIT | installed by you; the shell themes are built from it |
 | [WhiteSur icons](https://github.com/vinceliuice/WhiteSur-icon-theme) and [cursors](https://github.com/vinceliuice/WhiteSur-cursors) | vinceliuice | GPL-3.0 | installed by you |
 | [Rounded Corners](https://github.com/klangman/CinnamonRoundedCorners) | Kevin Langman | GPL-3.0 | optional |
@@ -242,5 +244,3 @@ Two background programs that older versions kept running (26 MB together) are go
 | [SmoothUI](https://github.com/educlopez/smoothui) | Eduardo Calvo | MIT | the dock's wave and the tempo of the springs, ported to `extensions/mac-dock-fx@liquid-glass` (see its `NOTICE`) |
 | [ziuus/liquid-glass](https://github.com/ziuus/liquid-glass) | ziuus | MIT | its shader recipe guided an early glass preset |
 | [macos-tahoe-linux-mint](https://github.com/Sarthak-Cyb3r/macos-tahoe-linux-mint) | Sarthak-Cyb3r | MIT | widget style borrowed |
-
-Patched files keep the licence of the work they come from. The repository as a whole has no licence file yet.

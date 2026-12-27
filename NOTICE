@@ -1,0 +1,12 @@
+Linux Mint 1984 is under the MIT License (see LICENSE), except for these parts, which are other people's
+extensions with changes made here. They are under the GNU General Public License, version 3, and so are the
+changes. Its text is in extensions/blur-cinnamon-patched/LICENSE.
+
+  extensions/blur-cinnamon-patched/              Blur Cinnamon 2.7.1, Kevin Langman
+  third-party/BlurCinnamon@klangman-2.7.1.zip    the same, unchanged
+  extensions/magic-lamp-patched.js               Magic Lamp Effect, Kevin Langman, after Mauro Pepe
+                                                 (version 3 or any later version)
+  extensions/centered-cinnamon-dock-patched.js   Centered Cinnamon Dock, mostlynick3
+
+extensions/mac-dock-fx@liquid-glass contains code ported from SmoothUI by Eduardo Calvo, also under the MIT
+License; its notice is in that folder.

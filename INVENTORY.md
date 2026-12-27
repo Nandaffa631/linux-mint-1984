@@ -28,7 +28,7 @@ Reference machine: Linux Mint 22.3, Cinnamon 6.6.9, X11, AMD RX 580, 1366x768 sc
 | Name | Version | Licence | Source | What the project does with it |
 |---|---|---|---|---|
 | Blur Cinnamon | 2.7.1 | GPL-3.0 (lens code partly from Blur My Shell) | https://github.com/klangman/BlurCinnamon | 2.7.1 unchanged in `third-party`; patched: `extensions/blur-cinnamon-patched` (changes listed in its `NOTICE`) |
-| Centered Cinnamon Dock | 1.2 | no licence file in the package | https://github.com/mostlynick3/centered-cinnamon-dock | patched: `extensions/centered-cinnamon-dock-patched.js` |
+| Centered Cinnamon Dock | 1.2 | GPL-3.0 | https://github.com/linuxmint/cinnamon-spices-extensions/tree/master/centered-cinnamon-dock@mostlynick3 | patched: `extensions/centered-cinnamon-dock-patched.js` |
 | Magic Lamp Effect | 1.0.0 (commit `886a883`, folder `5.6`) | GPL-3.0 or later | https://github.com/klangman/CinnamonMagicLamp | patched: `extensions/magic-lamp-patched.js` |
 | Rounded Corners | 1.0.2 | GPL-3.0 | https://github.com/klangman/CinnamonRoundedCorners | used as is, optional |
 | Compiz windows effect | 2 | GPL-3.0 | https://github.com/linuxmint/cinnamon-spices-extensions | used as is, optional |

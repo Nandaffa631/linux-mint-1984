@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The project has a licence: MIT. The three patched extensions stay under the GPL-3.0; `NOTICE` names the files.
+
 ## 1984.2 (2026-12-27)
 
 - The live wallpapers are painted again. London has fluted chimneys, columns under the dome of St Paul's, two rows of terraced houses and a Ministry of Truth with floodlit ledges. The eye has finer fibres, a real eyelid and lower lashes. The smoke piles up and catches the light instead of smearing.
