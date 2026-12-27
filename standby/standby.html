@@ -110,7 +110,7 @@
   body.closing .face { opacity: 0 !important; transform: scale(0.97); transition: opacity 0.16s ease-in, transform 0.16s ease-in; }
   /* reduce motion: faces fade in place, and nothing drifts or sweeps */
   @media (prefers-reduced-motion: reduce) {
-    .face, body.closing .face { transform: none; }
+    .face, body.closing .face, body.leaving .face { transform: none; }
     .orb, .blob, .gl.sheen::before, #widgets .state i { animation: none !important; }
     .gl.sheen::before { display: none; }
   }

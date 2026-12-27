@@ -139,17 +139,22 @@ function covers(r, mon) {
         r.x + r.width >= mon.x + mon.width && r.y + r.height >= mon.y + mon.height;
 }
 
+// Whether rectangle r touches the monitor on both axes (maximised, tiled, full screen). A window there has
+// nowhere to swell to: its contents end at the far edge, and past the screen edge nothing is seen.
+function pinned(r, mon) {
+    const axis = (start, length, from, size) => start <= from || start + length >= from + size;
+    return mon !== null && axis(r.x, r.width, mon.x, mon.width) && axis(r.y, r.height, mon.y, mon.height);
+}
+
 // The visible rectangle of a morph at e (0 = src, 1 = dst, above 1 = the swell past dst). The window is
-// moved, not scaled, and its contents are only as large as dst. So where dst touches an edge of the monitor,
-// that edge does not go past it, and the opposite edge does not drag the window away from it: either would
-// show a strip of desktop along the screen edge.
-function rectAt(src, dst, e, mon) {
+// moved, not scaled, and its contents are only as large as dst. So on an axis where dst touches an edge of the
+// monitor both edges follow `plain`, the curve without the swell: with it the pinned edge would arrive early
+// and stand still, and the other one would drag the window away from the screen edge.
+function rectAt(src, dst, e, mon, plain = Math.min(1, e)) {
     const axis = (s0, sl, d0, dl, m0, ml) => {
-        const low = mon !== null && d0 <= m0, high = mon !== null && d0 + dl >= m0 + ml;
-        const end = s0 + sl + (d0 + dl - s0 - sl) * (high ? Math.min(1, e) : e);
-        let start = s0 + (d0 - s0) * (low ? Math.min(1, e) : e);
-        if (high && e > 1) start = Math.max(start, d0);
-        return [start, end - start];
+        const held = mon !== null && (d0 <= m0 || d0 + dl >= m0 + ml);
+        const k = held ? plain : e;
+        return [s0 + (d0 - s0) * k, sl + (dl - sl) * k];
     };
     const [x, width] = axis(src.x, src.width, dst.x, dst.width, mon && mon.x, mon && mon.width);
     const [y, height] = axis(src.y, src.height, dst.y, dst.height, mon && mon.y, mon && mon.height);

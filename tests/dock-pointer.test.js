@@ -1,18 +1,15 @@
 #!/usr/bin/cjs
 // The dock under a moving pointer: the real dock.js and the real show and hide code of the dock patch
-// on a made-up 60 Hz desktop that delivers pointer events only where X would.
+// on a made-up 60 Hz desktop that delivers pointer events only where X would. Both move on Clutter
+// timelines; the stand-in calls them once a frame and can deliver a frame late.
 //   cjs tests/dock-pointer.test.js
 const GLib = imports.gi.GLib;
 const System = imports.system;
 const EXT = GLib.build_filenamev([GLib.canonicalize_filename(GLib.path_get_dirname(System.programInvocationName), null), '..', 'extensions']);
 const read = f => imports.byteArray.toString(GLib.file_get_contents(`${EXT}/${f}`)[1]);
 const W = 1366, H = 768;
-const Modes = {EASE_OUT_CUBIC: p => 1 - (1 - p) ** 3, EASE_IN_CUBIC: p => p ** 3, EASE_IN_QUAD: p => p * p,
-    EASE_OUT_BACK: p => { const s = 1.70158, q = p - 1; return q * q * ((s + 1) * q + s) + 1; }};
-const AnimationMode = Object.fromEntries(Object.keys(Modes).map(k => [k, k]));
-
 function World({icons = 13, maximized = false, guard = false, up = true, position = 1, boxScale = true} = {}) {
-    const w = {now: 0, ptr: [683, 300], buttons: 0, laters: [], timers: [], trans: new Set(), chrome: new Set(), log: [], kicks: 0, rebuilds: 0, idles: 0};
+    const w = {now: 0, ptr: [683, 300], buttons: 0, laters: [], timers: [], timelines: new Set(), stall: 0, unredirect: 0, chrome: new Set(), log: [], kicks: 0, rebuilds: 0, idles: 0};
     let ids = 0;
     class Actor {
         constructor(p = {}) { this.h = new Map(); this.kids = []; this.t = {}; Object.assign(this, {_x: 0, _y: 0, _w: 0, _h: 0, _o: 255, _v: true, sx: 1, sy: 1, tx: 0, ty: 0, reactive: false, parent: null}); for (const k in p) this[k] = p[k]; }
@@ -22,35 +19,27 @@ function World({icons = 13, maximized = false, guard = false, up = true, positio
         prop(k, v, n) { if (this[k] === v) return; this[k] = v; this.emit('notify::' + n); if (n === 'y' || n === 'width') this.emit('notify::allocation'); }
         // like Clutter: 0 until the next layout
         get x() { return this.waits ? 0 : this._x; } set x(v) { this.prop('_x', v, 'x'); }
-        get y() { return this._y; } set y(v) { this.remove_transition('y'); this.prop('_y', v, 'y'); }
+        get y() { return this._y; } set y(v) { this.prop('_y', v, 'y'); }
         get width() { return this._w; } set width(v) { this.prop('_w', v, 'width'); }
         get height() { return this._h; } set height(v) { this.prop('_h', v, 'height'); }
-        get opacity() { return this._o; } set opacity(v) { this.remove_transition('opacity'); this.prop('_o', Math.trunc(v), 'opacity'); }
+        get opacity() { return this._o; } set opacity(v) { this.prop('_o', Math.trunc(v), 'opacity'); }
         get visible() { return this._v; } set visible(v) { this.prop('_v', !!v, 'visible'); }
         get scale_x() { return this.sx; } get scale_y() { return this.sy; }
         get translation_x() { return this.tx; } set translation_x(v) { this.tx = v; }
         get translation_y() { return this.ty; } set translation_y(v) { this.ty = v; }
-        show() { this.visible = true; } hide() { this.visible = false; } raise_top() {}
+        show() { this.visible = true; } hide() { this.visible = false; }
+        // Cinnamon's panel places itself anew when raised: at the screen edge, without the height offset
+        raise_top() { if (this.name === 'panel' && position === 1) this.y = H - this._h; }
         set_position(x, y) { this.x = x; this.y = y; } set_size(a, b) { this.width = a; this.height = b; }
-        set_scale(a, b) { this.remove_transition('scale_x'); this.remove_transition('scale_y'); if (this.sx !== a) { this.sx = a; this.sy = b; this.emit('notify::scale-x'); } }
+        set_scale(a, b) { if (this.sx !== a) { this.sx = a; this.sy = b; this.emit('notify::scale-x'); } }
         set_pivot_point() {}
         get_parent() { return this.parent; } get_children() { return this.kids; }
         add_child(c) { c.parent = this; this.kids.push(c); }
         contains(a) { for (; a; a = a.parent) if (a === this) return true; return false; }
-        destroy() { this.dead = true; } has_allocation() { return !this.waits; } get needs_allocate() { return false; }
+        destroy() { this.emit('destroy'); this.dead = true; } has_allocation() { return !this.waits; } get needs_allocate() { return false; }
         has_style_class_name() { return false; }
-        get_transition(n) { return this.t[n.replace('-', '_')] || null; }
-        remove_transition(n) { const k = n.replace('-', '_'), t = this.t[k]; if (!t) return; delete this.t[k]; w.trans.delete(t); if (t.cb) t.cb(false); }
-        remove_all_transitions() { for (const k in this.t) this.remove_transition(k); }
-        ease(p) {
-            const {duration, mode, onStopped} = p; let first = true;
-            for (const k of Object.keys(p)) {
-                if (['duration', 'mode', 'onStopped'].includes(k)) continue;
-                this.remove_transition(k);
-                const t = {a: this, k, from: this[k], to: p[k], d: duration / 1000, t0: null, f: Modes[mode], cb: first ? onStopped : null};
-                first = false; this.t[k] = t; w.trans.add(t);
-            }
-        }
+        // no ease(): the dock may not go back to Clutter's wall clock
+        remove_transition() {} remove_all_transitions() {}
         // geometry: boxes scale round their bottom centre
         get_transformed_position() {
             let chain = []; for (let a = this; a; a = a.parent) chain.push(a);
@@ -67,9 +56,17 @@ function World({icons = 13, maximized = false, guard = false, up = true, positio
     }
     class Widget extends Actor {}
     class Icon extends Actor {}
-    const Clutter = {EVENT_PROPAGATE: false, EVENT_STOP: true, ModifierType: {BUTTON1_MASK: 256}, EventType: {BUTTON_PRESS: 1, BUTTON_RELEASE: 2}, AnimationMode, PickMode: {REACTIVE: 1}};
-    const Meta = {later_add: (_, f) => { w.laters.push({f}); return w.laters.length; }, later_remove: () => {}, LaterType: {BEFORE_REDRAW: 0}};
-    const St = {Widget, Icon};
+    const Clutter = {EVENT_PROPAGATE: false, EVENT_STOP: true, ModifierType: {BUTTON1_MASK: 256}, EventType: {BUTTON_PRESS: 1, BUTTON_RELEASE: 2}, PickMode: {REACTIVE: 1}};
+    Clutter.Timeline = class {
+        connect(_, f) { this.f = f; return 1; }
+        disconnect() { this.f = null; }
+        start() { w.timelines.add(this); }
+        stop() { w.timelines.delete(this); }
+    };
+    const Meta = {disable_unredirect_for_display: () => { w.unredirect++; }, enable_unredirect_for_display: () => { w.unredirect--; }, later_add: (_, f) => { w.laters.push({f}); return w.laters.length; }, later_remove: () => {}, LaterType: {BEFORE_REDRAW: 0}};
+    const motion = w.motion = {animations_enabled: true, slow_down_factor: 1};
+    const St = {Widget, Icon, Settings: {get: () => motion}};
+    const clock = {get_monotonic_time: () => Math.round(w.now * 1e6)};
     const pw = 710, monitor = {x: 0, y: 0, width: W, height: H};
     const dock = w.dock = new Actor({_x: 328, _y: H - 50 - 10, _w: pw, _h: 50, reactive: true, name: 'panel'});
     const centre = w.centre = new Actor({_x: 20, _y: 1, _w: 670, _h: 50, pivot: boxScale}); dock.add_child(centre);
@@ -104,20 +101,23 @@ function World({icons = 13, maximized = false, guard = false, up = true, positio
     // --- centered dock ---
     const src = read('centered-cinnamon-dock-patched.js');
     const grab = n => { const i = src.indexOf('\nfunction ' + n + '('); const j = src.indexOf('\n}\n', i); return src.slice(i, j + 3); };
-    const names = ['lgWatchTick', 'showPanel', 'hidePanel', 'lgEase', 'liquidGlassPop', 'lgSyncStrip', 'isMouseInTriggerZone', 'isMouseOverDockOrMenus', 'lgStillWatching', 'lgWake', 'lgIndicator', 'checkAndApplyStyle', 'lgRestY', 'lgWorkspaceSwitched'];
-    const mk = new Function('imports', 'Clutter', 'St', 'Main', 'Mainloop', 'global', 'env',
-        `let panelStates = env.states, isInEditMode = false, pointerWatcher = null, lgWakeIds = [1];
+    const names = ['lgWatchTick', 'showPanel', 'hidePanel', 'lgOutCubic', 'lgInCubic', 'lgInQuad', 'lgOutBack', 'lgEase', 'lgPlace', 'lgDrop',
+        'lgStopEase', 'lgMoving', 'lgStartClock', 'lgStopClock', 'lgFrame', 'lgStopMotion', 'liquidGlassPop', 'lgSyncStrip', 'isMouseInTriggerZone', 'isMouseOverDockOrMenus', 'lgStillWatching', 'lgWake', 'lgIndicator', 'checkAndApplyStyle', 'lgRestY', 'lgWorkspaceSwitched'];
+    const mk = new Function('imports', 'Clutter', 'St', 'Main', 'Mainloop', 'global', 'env', 'Meta', 'GLib',
+        `let lgMoves = [], lgClock = null;
+         let panelStates = env.states, isInEditMode = false, pointerWatcher = null, lgWakeIds = [1];
          const shouldApplyToPanel = () => true, getPanelSetting = (p, k) => env.settings[k], hasMaximizedOrFullscreenWindow = () => env.max(), hasActiveMenus = () => false,
          liquidGlassGameGuard = () => env.guard, resetAllAppletZoom = () => {}, getMonitorGeometry = () => env.monitor, applyStyle = () => env.applyStyle(), updateIndicator = () => {}, createIndicator = () => {};
          ${names.map(grab).join('\n')}
-         return {lgWake, showPanel, hidePanel, lgWorkspaceSwitched};`);
+         return {lgWake, showPanel, hidePanel, lgWorkspaceSwitched, lgStopMotion, moves: () => lgMoves.length};`);
     const state = w.state = {isEnabled: true, isHidden: false, isHiding: false, isShowing: false, location: 'bottom', lastWidth: 710, lastHeight: 50, lgAppletHeight: 50, originalY: H - 50, previousWidth: 710};
     w.max = maximized;
     const env = {states: {1: state}, settings, monitor, guard, max: () => w.max,
         applyStyle: () => { const ty = H - 60; if (dock.y !== ty && !state.lgRising) dock.y = ty; }};
-    const cd = w.cd = mk({ui: {panel: {PanelLoc: {top: 0, bottom: 1}}}}, Clutter, St, Main, Mainloop, Object.assign(Object.create(global), {stage: {get_actor_at_pos: () => pick(), get_children: () => [], toString: () => ''}}), env);
+    const cd = w.cd = mk({ui: {panel: {PanelLoc: {top: 0, bottom: 1}}}}, Clutter, St, Main, Mainloop, Object.assign(Object.create(global), {stage: {get_actor_at_pos: () => pick(), get_children: () => [], toString: () => ''}}), env, Meta, clock);
+    Main.uiGroup.get_children = () => [];
     // --- dock fx ---
-    const mod = (f, req) => new Function('imports', 'require', 'global', read(`mac-dock-fx@liquid-glass/${f}.js`) + `; return {${f === 'dock' ? 'Dock' : f === 'ticker' ? 'Ticker' : f === 'spring' ? 'Spring, Stretch' : 'falloff, centreShift, solvePointer, magnifyScale, spreadShifts, hop'}};`)(
+    const mod = (f, req) => new Function('imports', 'require', 'global', read(`mac-dock-fx@liquid-glass/${f}.js`) + `; return {${f === 'dock' ? 'Dock' : f === 'ticker' ? 'Ticker' : f === 'spring' ? 'Spring, Stretch' : 'falloff, centreShift, solvePointer, spreadShifts, hop'}};`)(
         {gi: {Clutter, GLib, Meta, St}, ui: {appletManager: {getRunningInstancesForUuid: () => [w.applet]}, main: Main}}, req, global);
     const Sp = mod('spring'), M = mod('maths'), T = mod('ticker'), D = mod('dock', n => n === './spring' ? Sp : M);
     w.frames = 0;
@@ -156,23 +156,15 @@ function World({icons = 13, maximized = false, guard = false, up = true, positio
         else a.emit(down ? 'button-press-event' : 'button-release-event', ev);
     };
     w.frame = (x, y) => {
-        w.now += 1 / 60;
+        w.now += w.stall || 1 / 60;
+        w.stall = 0;
         const [ox, oy] = w.ptr;
         if (x !== undefined && (x !== ox || y !== oy)) for (let k = 1; k <= 4; k++) w.point(true, Math.round(ox + (x - ox) * k / 4), Math.round(oy + (y - oy) * k / 4));
         for (const t of w.timers.filter(t => t.at <= w.now + 1e-9).sort((a, b) => a.at - b.at)) {
             if (!w.timers.includes(t)) continue;
             if (t.f()) t.at = w.now + t.ms / 1000; else w.timers = w.timers.filter(q => q !== t);
         }
-        for (const t of [...w.trans]) {
-            if (!w.trans.has(t)) continue;
-            if (t.t0 === null) t.t0 = w.now;
-            const p = Math.min(1, (w.now - t.t0) / t.d), v = t.from + (t.to - t.from) * t.f(p);
-            if (t.k === 'opacity') t.a.prop('_o', Math.trunc(v + 1e-9), 'opacity');
-            else if (t.k === 'y') t.a.prop('_y', v, 'y');
-            else if (t.k === 'scale_x') { t.a.sx = v; t.a.emit('notify::scale-x'); }
-            else if (t.k === 'scale_y') t.a.sy = v;
-            if (p >= 1) { w.trans.delete(t); delete t.a.t[t.k]; if (t.cb) t.cb(true); }
-        }
+        for (const t of [...w.timelines]) if (w.timelines.has(t) && t.f) t.f();
         if (w.tl) { w.frames++; w.tl.f(); }
         for (const it of w.items) it.waits = false;                           // layout comes after the timelines
         const l = w.laters; w.laters = []; for (const q of l) q.f();
@@ -184,7 +176,7 @@ function World({icons = 13, maximized = false, guard = false, up = true, positio
     w.ideal = () => {
         const reach = 2.3 * 51.5, rest = i => w.items[i]._x + 25.75;
         const wave = M.solvePointer(w.ptr[0] - 348, 0.55, rest(0), rest(w.items.length - 1), 51.5, reach);
-        return w.items.map((_, i) => M.magnifyScale(rest(i) - wave, reach, 1.55));
+        return w.items.map((_, i) => 1 + 0.55 * M.falloff(rest(i) - wave, reach));
     };
     // where each icon is drawn: [left, right]
     w.boxes = () => w.items.map(it => { const [x] = it.get_transformed_position(), [wd] = it.get_transformed_size(); return [x, x + wd]; });
@@ -298,6 +290,68 @@ ok(w.dock.opacity === 255, 'where the edge still brings it up');
 // in a game the dock stays away from a pointer resting at the edge
 w = World({maximized: true, guard: true}); w.cd.lgWake(); w.run(0.1, to(605, 764)); w.run(6);
 ok(w.dock.opacity === 0, 'gone in the game profile');
+// ---- the rise and the sink run on delivered frames ----
+// what a viewer sees of the dock, per frame, until it is still; frame `late` arrives `by` seconds after the last
+function motion(start, late, by) {
+    const w = World({maximized: true, up: start === 'hide'}), seen = [];
+    if (start === 'show') { w.run(0.3); w.cd.showPanel(w.panel); }
+    else { w.run(0.3); w.cd.hidePanel(w.panel); }
+    const box = w.centre;
+    for (let i = 0; i < 60; i++) {
+        if (i === late) w.stall = by;
+        w.frame(605, 300);
+        seen.push([w.dock.y, w.dock.opacity, box.sx]);
+    }
+    return {w, seen};
+}
+const steps = seen => seen.slice(1).reduce((m, f, i) => f.map((v, k) => Math.max(m[k], Math.abs(v - seen[i][k]))), [0, 0, 0]);
+for (const start of ['show', 'hide']) {
+    for (const late of [1, 3, 8, 12]) {
+        const slow = motion(start, late, 0.034).seen, stalled = motion(start, late, 0.15).seen;
+        const a = steps(slow), b = steps(stalled);
+        ok(b.every((v, k) => v <= a[k] + 1e-6), `${start}, frame ${late} 150 ms late: steps ${b.map(v => v.toFixed(2))} against ${a.map(v => v.toFixed(2))} at 33 ms`);
+        ok(stalled.every((f, i) => f.every((v, k) => Math.abs(v - slow[i][k]) < 1e-6)), `${start}, frame ${late}: a 150 ms frame counts as a 34 ms one, both capped at 1/30`);
+    }
+    const {w: end, seen} = motion(start, -1);
+    const want = start === 'show' ? [708, 255, 1] : [708 + 57, 0, 0.9];
+    const rest = seen[start === 'show' ? 30 : 16];
+    ok(rest.every((v, k) => Math.abs(v - want[k]) < 1e-6), `${start} ends at ${rest.map(v => v.toFixed(2))}, wanted ${want}`);
+    ok(end.cd.moves() === 0 && end.timelines.size === 0 && end.unredirect === 0, `${start}: no timeline at rest (${end.timelines.size}, ${end.unredirect})`);
+}
+r = motion('show', -1).seen;
+ok(Math.min(...r.map(f => f[0])) < 706 && Math.max(...r.map(f => f[2])) > 1.005, 'the spring overshoot is still there');
+// half way down and back, at several depths: the first frame after the turn goes up from where it was seen
+const rise = motion('show', -1).seen;
+const normal = Math.max(...rise.slice(1).map((f, i) => Math.abs(f[0] - rise[i][0])));
+for (const sunk of [0.08, 0.13, 0.18, 0.22]) {
+    w = World({maximized: true}); w.run(0.3); w.cd.hidePanel(w.panel); w.run(sunk);
+    const before = [w.dock.y, w.dock.opacity, w.centre.sx]; w.cd.showPanel(w.panel); w.frame(605, 300);
+    const up = before[0] - w.dock.y;
+    ok(up > 0 && up <= normal && w.dock.opacity >= before[1] && Math.abs(w.centre.sx - before[2]) < 0.03 && w.state.lgRising,
+        `turning round ${sunk} s down: y ${before[0].toFixed(1)} to ${w.dock.y.toFixed(1)} (a rise steps ${normal.toFixed(1)} at most), opacity ${before[1]} to ${w.dock.opacity}`);
+    w.run(1); ok(w.dock.y === 708 && w.dock.opacity === 255 && !w.state.lgRising && !w.state.isShowing && !w.state.isHiding, 'and arrives');
+}
+// stopped half way (disable, edit mode, a new screen layout): at rest, nothing ticks
+for (const start of ['show', 'hide']) {
+    w = World({maximized: true, up: start === 'hide'}); w.run(0.3); w.cd[start + 'Panel'](w.panel); w.run(0.08);
+    w.cd.lgStopMotion();
+    ok(w.cd.moves() === 0 && w.timelines.size === 0 && w.unredirect === 0 && w.dock.y === 708 && w.centre.sx === 1 &&
+        !w.state.lgRising && !w.state.isShowing && !w.state.isHiding, `stopped during ${start}: y ${w.dock.y}, scale ${w.centre.sx}`);
+    w = World({maximized: true, up: start === 'hide'}); w.run(0.3); w.cd[start + 'Panel'](w.panel); w.run(0.08);
+    for (const a of [w.panel._leftBox, w.panel._centerBox, w.panel._rightBox, w.dock]) a.destroy();
+    ok(w.cd.moves() === 0 && w.timelines.size === 0 && w.unredirect === 0, `destroyed during ${start}: ${w.cd.moves()} moves left`);
+}
+// the thin line of a dock that is already hidden stays when motion is stopped (edit mode); else it is cleared
+w = World({maximized: true, up: false}); w.state.indicator = {opacity: 255}; w.cd.lgStopMotion();
+ok(w.state.indicator.opacity === 255, `stopped while hidden: the line stays (${w.state.indicator.opacity})`);
+w = World({maximized: true}); w.state.indicator = {opacity: 90}; w.cd.lgStopMotion();
+ok(w.state.indicator.opacity === 0, `stopped while shown: no line (${w.state.indicator.opacity})`);
+// with effects switched off it simply is there, or gone
+w = World({maximized: true, up: false}); w.motion.animations_enabled = false; w.cd.showPanel(w.panel);
+ok(w.dock.y === 708 && w.dock.opacity === 255 && w.timelines.size === 0 && !w.state.isShowing && !w.state.lgRising, 'no effects: shown at once');
+w.cd.hidePanel(w.panel);
+ok(w.dock.opacity === 0 && w.state.isHidden && w.timelines.size === 0, 'no effects: hidden at once');
+
 // ---- the wave under a gliding pointer ----
 const centre = (w, i) => Math.round(w.centreOf(i));
 // follows a path and notes, per frame, what a viewer would see
@@ -308,7 +362,8 @@ function glide(w, seconds, path) {
         const s = w.scales(), boxes = w.boxes(), x = w.ptr[0], peak = Math.max(...s);
         let overlap = 0;
         for (let i = 1; i < boxes.length; i++) overlap = Math.max(overlap, boxes[i - 1][1] - boxes[i][0]);
-        seen.push({peak, big: s.indexOf(peak), under: boxes.findIndex(([l, r]) => x >= l && x < r), overlap,
+        const edge = Math.min(...boxes.map(([l]) => Math.abs(x - l)));   // to the nearest icon's edge
+        seen.push({peak, edge, big: s.indexOf(peak), under: boxes.findIndex(([l, r]) => x >= l && x < r), overlap,
             step: Math.max(...s.map((v, i) => Math.abs(v - (last[i] ?? v))))});
         last = s;
     };
@@ -334,8 +389,11 @@ for (const speed of [200, 400, 800]) for (const [from, dest] of [[0, 12], [12, 0
 // turning round at speed
 w = World(); w.run(0.1, to(centre(w, 1), 733)); w.run(0.5);
 let seen = glide(w, 1.2, p => [centre(w, 1) + 320 - Math.abs((p * 960 % 640) - 320), 733]);
-ok(most(seen, 'step') <= 0.12 && most(seen, 'overlap') < 0.01 && seen.every(f => f.big === f.under),
-    `reversing: step ${most(seen, 'step').toFixed(3)}, overlap ${most(seen, 'overlap').toFixed(2)}`);
+// the carried speed takes a moment to turn round: a pointer barely over the next icon, where both are
+// as big, may still see the one it came from
+let astray = seen.map((f, i) => f.big === f.under || (Math.abs(f.big - f.under) === 1 && f.edge <= 2) ? -1 : i).filter(i => i >= 0);
+ok(most(seen, 'step') <= 0.12 && most(seen, 'overlap') < 0.01 && !astray.length,
+    `reversing: astray in frames ${astray}, step ${most(seen, 'step').toFixed(3)}, overlap ${most(seen, 'overlap').toFixed(2)}`);
 // leaving: it sinks where it was, although the pointer goes on
 w = World(); w.run(0.1, to(centre(w, 3), 733)); w.run(0.5);
 seen = []; w.each = () => { if (Math.max(...w.scales()) > 1.02) seen.push(w.scales().indexOf(Math.max(...w.scales()))); };
@@ -355,6 +413,44 @@ let low = Math.max(...w.scales());
 w.point(true, centre(w, 4), 733); seen = glide(w, 0.6);
 ok(low > 1.05 && low < 1.45 && seen[0].peak >= low - 0.01 && seen.every(f => f.big === 4) && most(seen, 'step') <= 0.12,
     `back in place while sinking: from ${low.toFixed(2)}, step ${most(seen, 'step').toFixed(3)}`);
+// all but sunk counts as at rest: it rises where the pointer comes back and does not sweep across
+w = World(); w.run(0.1, to(centre(w, 2), 733)); w.run(0.5); w.run(1 / 60, to(centre(w, 2), 500));
+while (Math.max(...w.scales()) >= 1 + 0.55 * 0.09) w.frame(centre(w, 2), 500);
+low = Math.max(...w.scales());
+w.point(true, centre(w, 10), 733); seen = glide(w, 0.4);
+ok(low > 1.001 && seen.every(f => f.big === 10), `all but sunk (${low.toFixed(3)}), back elsewhere: ${seen.map(f => f.big)}`);
+
+// a real mouse: 125 events a second against 60 frames, and in the second case every fifth frame gets
+// none, so the next one gets both lots. Then the pointer stops.
+for (const lost of [0, 5]) for (const speed of [200, 400, 800]) {
+    w = World(); w.point(true, centre(w, 0), 733); w.run(0.5);
+    const a = centre(w, 0), b = centre(w, 12), seconds = (b - a) / speed;
+    const at = t => Math.round(a + (b - a) * Math.min(1, t / seconds));
+    const waves = [], rights = [];
+    let event = 1, moving = true;
+    for (let f = 1; f <= Math.ceil(seconds * 60); f++) {
+        if (!lost || f % lost) for (; event * 0.008 <= f / 60; event++) w.point(true, at(event * 0.008), 733);
+        w.frame();
+        if (f <= 9) continue;
+        waves.push(w.fx._wave);
+        const s = w.scales();
+        rights.push(s.indexOf(Math.max(...s)) === w.boxes().findIndex(([l, r]) => w.ptr[0] >= l && w.ptr[0] < r));
+    }
+    for (; event * 0.008 <= seconds + 0.008; event++) w.point(true, at(event * 0.008), 733);
+    const stop = w.fx._wave;
+    let far = stop, frames = 0;
+    for (; w.ticker.running && frames < 120; frames++) { w.frame(); far = Math.max(far, w.fx._wave); }
+    const right = rights.filter(Boolean).length / rights.length;
+    // unevenness: how much the wave's step changes from frame to frame, against the step itself
+    const d = waves.slice(1).map((v, i) => v - waves[i]);
+    const uneven = Math.sqrt(d.slice(1).reduce((p, v, i) => p + (v - d[i]) ** 2, 0) / (d.length - 1)) / (speed / 60);
+    print(`mouse at ${speed} px/s${lost ? ', frames without events' : ''}: under the pointer ${(right * 100).toFixed(1)}%, ` +
+        `uneven ${uneven.toFixed(3)}, carries on ${(far - stop).toFixed(1)} px, settles ${(far - w.fx._wave).toFixed(1)} px back, still after ${frames} frames`);
+    ok(right >= 0.95, `${speed} px/s, lost ${lost}: under the pointer ${(right * 100).toFixed(1)}%`);
+    ok(uneven < (lost ? 0.6 : 0.15), `${speed} px/s, lost ${lost}: uneven ${uneven.toFixed(3)}`);
+    ok(!w.ticker.running && frames < 45 && w.fx._speed === 0, `${speed} px/s: stops (${frames} frames)`);
+}
+
 // icons come and go, and differ by a pixel, while the wave is up
 w = World(); w.run(0.1, to(centre(w, 11), 733)); w.run(0.5);
 w.addIcon(52); w.run(0.05); seen = glide(w, 0.3);   // one frame for the relayout to wake the dock

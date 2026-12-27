@@ -9,10 +9,10 @@ Reference machine: Linux Mint 22.3, Cinnamon 6.6.9, X11, AMD RX 580, 1366x768 sc
 | Name | Version | In the repository | Installed to |
 |---|---|---|---|
 | Big Brother Eye (extension) | 1.3 | `extensions/big-brother-eye@liquid-glass` | `~/.local/share/cinnamon/extensions/` |
-| Glass Motion (extension) | 1.2 | `extensions/glass-motion@liquid-glass` | same |
+| Glass Motion (extension) | 1.3 | `extensions/glass-motion@liquid-glass` | same |
 | Glass Session (extension) | 1.0 | `extensions/glass-session@liquid-glass` | same |
 | Glass Wallpaper (extension) | 1.1 | `extensions/glass-wallpaper@liquid-glass` | same |
-| Mac Dock FX (extension) | 1.13 | `extensions/mac-dock-fx@liquid-glass` | same |
+| Mac Dock FX (extension) | 1.14 | `extensions/mac-dock-fx@liquid-glass` | same |
 | Windows Keys (extension) | 1.0 | `extensions/windows-keys@liquid-glass` | same |
 | Control Center (applet) | 1.1 | `applets/control-center@liquid-glass` | `~/.local/share/cinnamon/applets/` |
 | Glass Widgets (desklet) | 1.4 | `desklets/glass-widgets@liquid-glass` | `~/.local/share/cinnamon/desklets/` |

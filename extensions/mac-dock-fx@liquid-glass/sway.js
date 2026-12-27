@@ -11,9 +11,12 @@ const HOVER_RIPPLE = 4;         // px, the pointer going into a surface
 const HOVER_PUSH = 70;          // px/s, the most the pointer's own speed can bend it
 
 var Sway = class {
-    constructor(ticker, now = () => GLib.get_monotonic_time() / 1e6) {
+    // motion: whether anything may move at all
+    constructor(ticker, now = () => GLib.get_monotonic_time() / 1e6,
+                motion = () => global.settings.get_boolean('desktop-effects')) {
         this._ticker = ticker;
         this._now = now;
+        this._motion = motion;
         this._surfaces = new Map();   // Blur viewport -> state
     }
 
@@ -27,7 +30,7 @@ var Sway = class {
 
     // x, y: impulse point on the stage. amplitude: ripple px. bend: px/s. hang: from the pinned edge.
     kick(actor, { x = null, y = null, amplitude = 0, bendX = 0, bendY = 0, hang = [0, 1] } = {}) {
-        if (!actor || !global.settings.get_boolean('desktop-effects')) return;
+        if (!actor || !this._motion()) return;
         const viewport = this._viewportFor(actor);
         // a window's glass only knows the rectangle it samples, which is its frame
         const rect = viewport && (viewport._blurCinnamonVisibleRect || viewport._blurCinnamonSamplingRect);

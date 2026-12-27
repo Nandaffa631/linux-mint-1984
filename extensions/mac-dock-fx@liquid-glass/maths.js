@@ -31,10 +31,6 @@ var solvePointer = function (seen, gain, first, last, width, reach) {
     return pointer;
 };
 
-var magnifyScale = function (distance, reach, max) {
-    return 1 + (max - 1) * falloff(distance, reach);
-};
-
 // How far each icon moves so that scaled neighbours never overlap; the row grows from its centre
 var spreadShifts = function (scales, widths) {
     const extra = scales.map((s, i) => (s - 1) * widths[i]);

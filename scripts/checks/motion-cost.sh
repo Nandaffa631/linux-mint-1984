@@ -12,9 +12,9 @@ stop() {                                   # does nothing once the run is over
 }
 trap stop EXIT
 trap 'exit 130' INT TERM
-secs=$(ev "eval(imports.byteArray.toString(imports.gi.GLib.file_get_contents('$PWD/scripts/checks/js/motion-cost.js')[1]))" |
-    sed -n 's/.*started \([0-9]*\).*/\1/p')
-[ -n "$secs" ] || { echo "it did not start" >&2; exit 1; }
+answer=$(ev "eval(imports.byteArray.toString(imports.gi.GLib.file_get_contents('$PWD/scripts/checks/js/motion-cost.js')[1]))" 2>&1)
+secs=$(sed -n 's/.*started \([0-9]*\).*/\1/p' <<< "$answer")
+[ -n "$secs" ] || { echo "it did not start: $answer" >&2; exit 1; }
 echo "measuring for $secs s, hands off..."
 sleep $((secs + 1)) & wait $!             # no question to Cinnamon while it records; Ctrl+C still works
 done=

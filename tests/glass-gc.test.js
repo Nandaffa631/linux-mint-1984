@@ -26,7 +26,8 @@ function World() {
     Object.assign(w, {GrabOp, grab: GrabOp.NONE, windows: [], handlers: new Map()});
     const fakeImports = {gi: {GLib: fakeGLib, Cogl: {}, Meta: {GrabOp, IdleMonitor: {get_core: () => ({get_idletime: () => w.now - w.lastInput})}}},
         system: {gc: () => { w.gcs.push(w.now); w.now += w.gcMs; }}};
-    const global = w.global = {lgBusy: () => w.busy, get_window_actors: () => w.windows,
+    w.stage = {kids: [], get_children() { return this.kids; }};
+    const global = w.global = {lgBusy: () => w.busy, get_window_actors: () => w.windows, stage: w.stage,
         display: {get_grab_op: () => w.grab,
             connect: (name, f) => { w.handlers.set(++ids, {name, f}); return ids; },
             disconnect: id => { if (!w.handlers.delete(id)) throw new Error('unknown handler'); }}};
@@ -39,7 +40,12 @@ function World() {
     const U = w.U = new Function('imports', 'global', 'logError', read('blur-cinnamon-patched/6.0/utils.js') +
         '\nreturn {extendOffscreenViewport, cancelFramebufferGC};')(fakeImports, global, e => { throw e; });
     w.system = fakeImports.system;
-    w.actor = (effects = 1) => ({effects, get_effects() { return Array(this.effects).fill({}); }, get_stage: () => null});
+    w.actor = (effects = 1) => {
+        const actor = {effects, get_effects() { return Array(this.effects).fill({}); }, get_stage: () => null,
+            get_children: () => []};
+        w.stage.kids.push(actor);
+        return actor;
+    };
     // one paint of a glass surface that reaches past the screen
     w.paint = (actor, width, height) => U.extendOffscreenViewport({get_framebuffer: () =>
         ({get_width: () => width, get_height: () => height, get_viewport4fv: () => [0, 0, width, height]})}, actor);
@@ -88,6 +94,9 @@ w.paint(a, 832, 128);
 ok(w.global.lgGC.pinnedMB === 832 * 128 * 4 / MB, 'a new size counts');
 w.paint(a, 800, 128);
 ok(w.global.lgGC.pinnedMB === (832 + 800) * 128 * 4 / MB, 'and going back is a new texture again');
+
+// the size stays with the actor: a WeakMap would lose it with the actor's JS wrapper
+ok(a._lgGcSize === '800x128x1', 'kept on the actor: ' + a._lgGcSize);
 
 // springs: no collection while they run, even without input
 w = World(); w.busy = true; w.paint(w.actor(), 800, 128);
@@ -255,7 +264,11 @@ ok(w.global.lgGC.pinnedMB === 4 * (900 * 600 + 950 * 650) / MB, 'forgotten on ca
 
 // disabling leaves nothing, and counting starts again
 w = World(); a = w.actor(); w.paint(a, 800, 128);
+const parent = w.actor(), child = w.actor();                  // a painted actor further down the stage
+w.stage.kids.pop(); parent.get_children = () => [child];
+w.paint(child, 800, 128);
 w.U.cancelFramebufferGC();
+ok(!('_lgGcSize' in a) && !('_lgGcSize' in child), 'the sizes are taken off the actors');
 ok(w.timers.size === 0 && !('lgGC' in w.global), 'cancel drops the source and the record');
 w.U.cancelFramebufferGC();
 w.run(20000);
@@ -273,7 +286,7 @@ const untouchable = {get_children: () => { throw new Error('walked the stage'); 
 let walked = false;
 const hidePanel = new Function('Main', 'global', 'Clutter', `let isInEditMode = false, panelStates = {1: {isEnabled: true}};
     const hasActiveMenus = () => false, resetAllAppletZoom = () => {}, liquidGlassPop = () => {}, getPanelSetting = () => false,
-          lgEase = () => {}, showPanel = () => {};
+          lgEase = () => {}, lgInCubic = () => {}, showPanel = () => {};
     ${body} return hidePanel;`)(Main, {stage: new Proxy(untouchable, {get: (t, k) => { walked = true; return t[k]; }})},
     {AnimationMode: {}});
 hidePanel({panelId: 1, actor: {}});

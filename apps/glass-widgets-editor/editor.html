@@ -36,6 +36,7 @@
   button.primary { background: var(--accent); border-color: transparent; color: #fff; text-align: center; }
   button.primary::after { background: #2a94ff; }
   button.danger { color: #ff453a; transition: transform 120ms var(--ease), opacity 160ms var(--ease); }
+  button.danger:active { transition-duration: 60ms; }   /* the rule above would slow its press */
   button:disabled { opacity: 0.4; cursor: default; transition-duration: 120ms; }
   button:disabled::after { display: none; }
   .grow { flex: 1; }
@@ -57,7 +58,8 @@
   .card::before { box-shadow: 0 16px 34px rgba(0,0,0,0.5); }
   .card::after { box-shadow: 0 0 0 1.5px rgba(255,255,255,0.75), 0 10px 26px rgba(0,0,0,0.45); }
   .w.sel .card::after { opacity: 1; transition: opacity 160ms var(--ease); }
-  .w.drag { z-index: 2; cursor: grabbing; }
+  .w.drop { z-index: 2; }               /* just let go: above the others until it has settled */
+  .w.drag { z-index: 3; cursor: grabbing; }
   .w.drag .card { transform: scale(1.03); transition-duration: 80ms; }
   .w.drag .card::before { opacity: 1; transition-duration: 80ms; }
   .w.drag .card::after { opacity: 0; }   /* no outline while dragging */
@@ -161,7 +163,7 @@ function hold(el, x, y) { el.style.transition = 'none'; el.style.transform = x |
 
 function rest(n, ms) {   // ms: how long it still moves
   n.el.classList.add('moving'); clearTimeout(n.t);
-  n.t = setTimeout(() => n.el.classList.remove('moving', 'born'), ms + 40);
+  n.t = setTimeout(() => n.el.classList.remove('moving', 'born', 'drop'), ms + 40);
 }
 
 // FLIP: put left/top at the new place, hold the element where it was seen, then let the transform go to zero.
@@ -169,7 +171,10 @@ function rest(n, ms) {   // ms: how long it still moves
 function glide(n, x, y, ms, delay) {
   const [tx, ty] = offset(n.el), dx = n.x + tx - x, dy = n.y + ty - y;
   n.x = x; n.y = y; n.el.style.left = x + 'px'; n.el.style.top = y + 'px';
-  if (still() || (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5)) { hold(n.el, 0, 0); clearTimeout(n.t); n.el.classList.remove('moving', 'born'); return; }
+  if (still()) { hold(n.el, 0, 0); clearTimeout(n.t); n.el.classList.remove('moving', 'born', 'drop'); return; }
+  if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) {           // nowhere to go, but a lifted card still has to sink
+    hold(n.el, 0, 0); if (n.el.classList.contains('moving')) rest(n, ms); return;
+  }
   hold(n.el, dx, dy);
   void n.el.offsetWidth;                                   // the start has to be styled before the transition is set
   n.el.style.transition = `transform ${ms}ms ${EASE} ${delay}ms`;
@@ -229,22 +234,27 @@ function startDrag(e, it, n) {
   e.preventDefault(); if (drag) drag.end(true);
   sel = it; render();
   const el = n.el, [tx, ty] = offset(el);                  // may be caught in the middle of a glide
-  hold(el, tx, ty); clearTimeout(n.t); el.classList.remove('born'); el.classList.add('drag', 'moving');
+  hold(el, tx, ty); clearTimeout(n.t); el.classList.remove('born', 'drop'); el.classList.add('drag');
   try { el.setPointerCapture(e.pointerId); } catch (err) {}
-  const sx = e.clientX, sy = e.clientY, ox = it.x + tx / scale, oy = it.y + ty / scale;
+  const sx = e.clientX, sy = e.clientY, x0 = it.x, y0 = it.y, ox = x0 + tx / scale, oy = y0 + ty / scale;
+  let moved = false;                                       // a plain click leaves the glass and the place alone
   const outline = () => { ghost.style.transform = `translate(${it.x * scale}px, ${it.y * scale}px)`; };
   Object.assign(ghost.style, {width: it.w * scale + 'px', height: it.h * scale + 'px'});
   const move = ev => {
     const dx = ev.clientX - sx, dy = ev.clientY - sy;
+    if (!moved && !dx && !dy) return;
+    moved = true; el.classList.add('moving');
     it.x = ox + dx / scale; it.y = oy + dy / scale; clamp(it);
     hold(el, tx + dx, ty + dy); outline(); ghost.classList.add('on');
   };
   const end = settle => {
     el.removeEventListener('pointermove', move); ends.forEach(t => el.removeEventListener(t, up));
     drag = null; el.classList.remove('drag'); ghost.classList.remove('on');
+    if (it.x !== x0 || it.y !== y0) dirty = true;          // however the drag ended
+    if (moved) el.classList.add('drop');
     if (settle) glide(n, it.x * scale, it.y * scale, 240, 0);
   };
-  const up = () => { end(true); dirty = true; };
+  const up = () => end(true);
   const ends = ['pointerup', 'pointercancel', 'lostpointercapture'];
   el.addEventListener('pointermove', move); ends.forEach(t => el.addEventListener(t, up));
   drag = {n, end};
@@ -265,8 +275,13 @@ function arrange(how) {
     let col = [S.w - 302 - 24, S.w - 2 * 302 - 24 - GAP], ys = [S.top + 8, S.top + 8];
     for (const it of list) { const c = ys[0] <= ys[1] ? 0 : 1; it.x = col[c]; it.y = ys[c]; ys[c] += it.h + GAP; clamp(it); }
   } else {
-    let y = S.top + 8; const x = how === 'left' ? 24 : S.w - 302 - 24;
-    for (const it of list) { it.x = x; it.y = y; y += it.h + GAP; clamp(it); }
+    const w = Math.max(302, ...list.map(i => i.w)), side = how === 'left' ? 1 : -1;
+    let x = how === 'left' ? 24 : S.w - w - 24, y = S.top + 8;
+    for (const it of list) {
+      // full: the next column goes beside it, towards the middle
+      if (y > S.top + 8 && y + it.h > S.h - MARGIN) { x += side * (w + GAP); y = S.top + 8; }
+      it.x = x; it.y = y; y += it.h + GAP; clamp(it);
+    }
   }
   dirty = true; render({glide: true, order: list});
 }
@@ -282,9 +297,9 @@ document.getElementById('remove').addEventListener('click', () => {
   const n = els.get(sel.key);
   if (drag && drag.n === n) drag.end(false);
   items = items.filter(i => i !== sel); sel = null; dirty = true;
-  if (n && !still()) {                                     // out of the list now, off the screen 160 ms later
+  if (n && !still()) {                                     // out of the list now, off the screen once faded
     els.delete(n.el.item.key); clearTimeout(n.t); n.el.classList.remove('born'); n.el.classList.add('leave', 'moving');
-    setTimeout(() => n.el.remove(), 180);
+    setTimeout(() => n.el.remove(), 260);
   }
   render();
 });

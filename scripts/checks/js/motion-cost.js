@@ -249,6 +249,11 @@ Gtk.main()
                 gc: gcKept ? { count: gcCount, longest: +gcLongest.toFixed(1) } : null,
             });
         });
+        // st stays in global until the next run: it must not keep the icons and the recordings alive. The
+        // abort that is left is made outside this scope, or it would hold on to all of it.
+        st.abort = Function.prototype;
+        rows.length = 0;
+        centres = [];
     };
     st.abort = () => finish('stopped before the end');
 

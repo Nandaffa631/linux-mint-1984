@@ -342,6 +342,7 @@ test('StandBy keeps to the tempo and lets hidden faces stand still', () => {
     check(css.includes('opacity 0.24s cubic-bezier(0.22, 1, 0.36, 1)'), 'face entrance');
     check(!/@keyframes sheen[^\n]*left:/.test(css), 'sheen moves layout');
     check(html.includes('@media (prefers-reduced-motion: reduce)'), 'reduce motion');
+    check(/reduce\) \{\n\s*\.face,[^{]*body\.leaving \.face \{ transform: none; \}/.test(css + html.slice(css.length)), 'leaving stands still');
     for (let line of css.split('\n'))
         for (let [, secs] of line.matchAll(/transition:[^;]*?([0-9.]+)s/g))
             if (!line.includes('#dim')) check(Number(secs) <= 0.24, line.trim());

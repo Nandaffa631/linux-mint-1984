@@ -207,6 +207,19 @@ class Wiring(unittest.TestCase):
             app._set_answer(text)
         self.assertEqual(app.bar_scroll.heights, [57, 114, 171, 230])
 
+    def test_a_full_answer_area_is_not_measured_again(self):
+        app = Bar()
+        app._reserve()
+        app._set_answer('x' * 2000)
+        self.assertEqual(app._answer_h, m.ANSWER_MAX)
+        app.bar_answer.get_preferred_height_for_width = mock.Mock(side_effect=AssertionError('measured'))
+        app._set_answer('x' * 2100)
+        self.assertEqual(app.bar_answer.text, 'x' * 2100)
+        self.assertEqual(app.bar_scroll.heights, [57, m.ANSWER_MAX])
+        del app.bar_answer.get_preferred_height_for_width
+        app._reserve()                                        # the next question is measured again
+        self.assertEqual(app.bar_scroll.min_height, 57)
+
     def test_empty_answer_and_new_question_release_the_room(self):
         app = Bar()
         app._reserve()
@@ -302,10 +315,12 @@ class Building(unittest.TestCase):
         app, win = build_bar()
         dead = (app.bar_entry, app.bar_answer, app.bar_scroll, app.bar_actions, app.bar_spinner)
         app._tick_id, app._answer_h = 1, 171
+        app._answer_in = app._actions_in = True
         app.motion.add(app.bar_answer, 0.2)
         destroy = [c.args[1] for c in win.connect.call_args_list if c.args[0] == 'destroy']
         self.assertEqual(len(destroy), 1)
         destroy[0](win)
+        self.assertEqual((app._answer_in, app._actions_in), (False, False))
         for widget in dead:
             widget.reset_mock()
         dead[2].get_allocated_width.return_value = 0         # a dead widget has no size left

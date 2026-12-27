@@ -254,6 +254,7 @@ const clean = (what, w) => {
     ok(`${what}: nothing connected or ticking of ours`, w.handlers.size === 0 && ![...w.timers.values()].some(t => t.ms === 8 || t.ms > 300),
         `${w.handlers.size} ${[...w.timers.values()].map(t => t.ms)}`);
     ok(`${what}: no errors`, w.errors.length === 0, w.errors);
+    ok(`${what}: the abort left behind holds on to nothing`, w.state().abort === Function.prototype);
 };
 const data = w => JSON.parse(w.state().result);
 const byName = (d, name) => d.rows.find(r => r.name === name);
@@ -425,7 +426,8 @@ cat > "$T/shim/gdbus" <<'S'
 all="$*"; last=${all##*Eval }
 echo "$last" >> "$FAKE/calls"
 case $last in
-    eval\(*) [ -n "${DEAD:-}" ] && exit 1; echo "(true, '\"started 33\"')" ;;
+    eval\(*) [ -n "${DEAD:-}" ] && { echo "Error: no such name" >&2; exit 1; }
+        [ -n "${REFUSE:-}" ] && { echo "(false, 'SyntaxError: no')"; exit; }; echo "(true, '\"started 33\"')" ;;
     global.__lgMC.done) n=$(( $(cat "$FAKE/n" 2>/dev/null || echo 0) + 1 )); echo $n > "$FAKE/n"
         if [ $n -le "${NOT_YET:-1}" ]; then echo "(true, 'false')"; else echo "(true, 'true')"; fi ;;
     global.__lgMC.result) python3 -c 'import json, sys
@@ -472,6 +474,10 @@ done
 out=$(DEAD=1 run); code=$?
 check "no Cinnamon: said" grep -q "it did not start" <<< "$out"
 check "no Cinnamon: fails" [ $code != 0 ]
+check "no Cinnamon: what gdbus said" grep -q "it did not start: Error: no such name" <<< "$out"
+out=$(REFUSE=1 run); code=$?
+check "refused: Cinnamon's answer is shown" grep -qF "it did not start: (false, 'SyntaxError: no')" <<< "$out"
+check "refused: fails" [ $code != 0 ]
 out=$(NOT_YET=99 run); code=$?
 check "never done: said" grep -q "it did not finish" <<< "$out"
 check "never done: aborted" grep -q 'abort()' "$T/calls"

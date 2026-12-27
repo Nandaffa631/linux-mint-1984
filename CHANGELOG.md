@@ -1,7 +1,16 @@
 # Changelog
 
-## Unreleased
+## 1984.2.1 (2026-12-27)
 
+- Dock: coming back while it sinks, it turns round from where it is. Before, it leapt up in one frame.
+- Dock: its rise and sink count the frames they get, so a late frame no longer makes it skip part of the way.
+- Dock: the name of an icon stays until the next one shows. It used to blink out on the way between two icons.
+- Dock: uneven mouse events no longer show in the size of the icons, and the wave comes to rest softly when the pointer stops.
+- Windows: pressing F11 or maximise again while the window still moves goes on from there. Before, the window leapt.
+- Windows: full screen takes a little longer and lands softly, the contents no longer slide sideways on the way, and edges that meet the screen edge arrive with the rest of the window.
+- Menus close on the same clock as they open.
+- Widgets app: a plain click no longer redraws the glass of a widget, a dropped widget stays on top until it has settled, and "Left column" and "Right column" start a second column when the first is full.
+- StandBy: the clock no longer moves on leaving when reduced motion is on.
 - The project has a licence: MIT. The three patched extensions stay under the GPL-3.0; `NOTICE` names the files.
 
 ## 1984.2 (2026-12-27)

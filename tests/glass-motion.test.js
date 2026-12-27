@@ -135,12 +135,12 @@ test('a broken job is dropped and logged once, the others go on', () => {
 });
 
 // ---- geometry ---------------------------------------------------------------------------------
-test('magnification: full under the pointer, smooth to 1 at the reach', () => {
-    near(M.magnifyScale(0, 100, 1.55), 1.55, 1e-9, 'centre');
-    near(M.magnifyScale(50, 100, 1.55), 1.275, 1e-9, 'half way');
-    check(M.magnifyScale(100, 100, 1.55) === 1 && M.magnifyScale(-300, 100, 1.55) === 1, 'outside');
-    check(M.magnifyScale(99.9, 100, 1.55) - 1 < 1e-5, 'a step at the edge');
-    near(M.magnifyScale(-30, 100, 1.55), M.magnifyScale(30, 100, 1.55), 1e-12, 'symmetry');
+test('the swell: full under the pointer, smooth to nothing at the reach', () => {
+    near(M.falloff(0, 100), 1, 1e-9, 'centre');
+    near(M.falloff(50, 100), 0.5, 1e-9, 'half way');
+    check(M.falloff(100, 100) === 0 && M.falloff(-300, 100) === 0, 'outside');
+    check(M.falloff(99.9, 100) < 1e-5, 'a step at the edge');
+    near(M.falloff(-30, 100), M.falloff(30, 100), 1e-12, 'symmetry');
 });
 
 test('the wave: the integral is that of the falloff', () => {
@@ -244,6 +244,18 @@ test('disabling resets every swaying surface', () => {
     env.tick();
     sway.disable();
     check(glass.resets === 1 && !env.running, 'left bent');
+});
+
+test('no motion, no sway: the same rule as everything else that moves', () => {
+    const env = fakeClock();
+    let motion = false;
+    const sway = new Sway(env.ticker, () => env.now, () => motion), glass = fakeGlass();
+    sway.kick(glass.actor, { amplitude: 5 });
+    check(env.made === 0, 'swayed with motion off');
+    motion = true;
+    sway.kick(glass.actor, { amplitude: 5 });
+    check(env.made === 1, 'no sway with motion on');
+    sway.disable();
 });
 
 // ---- hover ------------------------------------------------------------------------------------
@@ -386,6 +398,54 @@ test('a preview closed or destroyed half way is left whole, other menus are not 
     const d = b.make();
     d.open();
     check(plain(d) && !b.env.running, 'animations switched off');
+    b.menus.disable();
+});
+
+// ---- menus closing ----------------------------------------------------------------------------
+function closeBench() {
+    const b = previewBench();
+    const menu = b.make(class OtherMenu extends b.PopupMenu {});
+    menu._getMenuItems = () => [];
+    menu.close();
+    const shut = () => { menu.open(); menu.animating = false; menu.animating = true; menu.close(); };
+    return { ...b, menu, shut };
+}
+
+test('a menu draws back on the frame clock, and late frames do not skip it', () => {
+    const b = closeBench();
+    b.shut();
+    check(b.env.running && b.menu.actor.scale === 1, 'starts full size');
+    let last = 1, frames = 0;
+    while (b.env.running) {
+        b.env.tick(0.1);
+        check(b.menu.actor.scale <= last && last - b.menu.actor.scale < 0.02, 'jumped to ' + b.menu.actor.scale);
+        last = b.menu.actor.scale;
+        check(++frames < 20, 'never ends');
+    }
+    check(frames >= 5, 'only ' + frames + ' frames');
+    near(b.menu.actor.scale, 0.96, 1e-9, 'where the fade leaves it');
+    check(b.menu.actor.handlers.size === 0, 'still connected');
+    b.menus.disable();
+});
+
+test('opened again, disabled or destroyed during the close, no menu is left scaled', () => {
+    let b = closeBench();
+    b.shut();
+    b.run(0.07);
+    b.menu.animating = false;
+    b.menu.open();
+    check(b.menu.actor.scale === 1 && !b.env.running, 'opened again: ' + b.menu.actor.scale);
+    b.menus.disable();
+    b = closeBench();
+    b.shut();
+    b.run(0.07);
+    b.menus.disable();
+    check(b.menu.actor.scale === 1 && !b.env.running && b.menu.actor.handlers.size === 0, 'disabled half way');
+    b = closeBench();
+    b.shut();
+    b.run(0.07);
+    b.menu.actor.destroy();
+    check(!b.env.running, 'still ticking after destroy');
     b.menus.disable();
 });
 

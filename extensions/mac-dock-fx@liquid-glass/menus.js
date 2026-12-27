@@ -1,7 +1,6 @@
 // Menus: they open out of their button on a spring (.92 to 1), their first rows arrive one after
 // another, one highlight glides between rows, and a click ripples the glass. Also keeps menus clear
 // of the floating bar and dock. Only transforms and opacity: nothing here delays typing or actions.
-const Clutter = imports.gi.Clutter;
 const GLib = imports.gi.GLib;
 const Meta = imports.gi.Meta;
 const St = imports.gi.St;
@@ -16,6 +15,7 @@ const MENU_GAP = 6;                            // between a menu and the bar or 
 const PREVIEW = 'AppThumbnailHoverMenu';       // the window previews of the dock icons
 const PREVIEW_SCALE = 0.96, PREVIEW_SECONDS = 0.14;
 const PREVIEW_NEXT_MS = 150;                   // a preview this soon after another one is just there
+const CLOSE_SCALE = 0.96, CLOSE_SECONDS = 0.15;   // as long as Cinnamon's own fade out
 // Measured: the main menu re-shows all its app buttons from an idle callback right after opening,
 // which froze the open animation for ~240 ms. For that menu the idle work waits until it has landed.
 const DEFER_MS = 320;
@@ -116,9 +116,7 @@ var Menus = class {
     // ---- open and close ----
     _opened(menu) {
         const actor = menu.actor;
-        this._springs.get(actor)?.finish();
-        actor.remove_transition('scale-x');
-        actor.remove_transition('scale-y');
+        this._springs.get(actor)?.finish();   // also one still closing
         if (!menu.animating) {
             actor.set_scale(1, 1);
             this._listen(actor, 1);
@@ -270,13 +268,35 @@ var Menus = class {
         this._springs.get(actor)?.finish();
         this._rows.get(actor)?.finish();
         this._dropPill();
-        if (menu.animating) {
-            actor.ease({ scale_x: 0.96, scale_y: 0.96, duration: 150, mode: Clutter.AnimationMode.EASE_IN_QUAD });
-        } else {
-            actor.remove_transition('scale-x');
-            actor.remove_transition('scale-y');
+        if (menu.animating) this._shrink(actor);
+        else actor.set_scale(1, 1);
+    }
+
+    // Draws back while Cinnamon fades it, on the shared clock like the way in. Cinnamon hides it at the
+    // end of its fade, so the size stays as it is until the next opening.
+    _shrink(actor) {
+        const job = {};
+        let destroyId = 0;
+        const done = () => {
+            this._springs.delete(actor);
+            actor.disconnect(destroyId);
+        };
+        const run = tween(this._ticker, CLOSE_SECONDS, p => {
+            const s = 1 - (1 - CLOSE_SCALE) * p * p;
+            actor.set_scale(s, s);
+        }, done);
+        job.finish = () => {
+            if (run.running) {
+                run.cancel();
+                done();
+            }
             actor.set_scale(1, 1);
-        }
+        };
+        destroyId = actor.connect('destroy', () => {
+            run.cancel();
+            this._springs.delete(actor);
+        });
+        this._springs.set(actor, job);
     }
 
     // ---- the gliding highlight ----

@@ -629,6 +629,7 @@ class Ministry(Gtk.Application):
         """An answer may still stream in, or go to the full window: no path may reach a dead widget."""
         self.motion.clear()
         self._tick_id = self._answer_h = 0
+        self._answer_in = self._actions_in = False      # a new bar brings them in again
         self.bar = self.bar_entry = self.bar_answer = None
         self.bar_scroll = self.bar_actions = self.bar_spinner = None
 
@@ -782,6 +783,8 @@ class Ministry(Gtk.Application):
     # ---- the bar's answer area and buttons ----
     def _fit_answer(self):
         """Grow the answer area to the next block of lines that holds the text."""
+        if self._answer_h >= ANSWER_MAX:
+            return                  # it cannot grow: measuring a long text for every chunk is wasted
         width = self.bar_scroll.get_allocated_width()
         if width <= 1:
             width = self.bar.get_size()[0] - 28          # not laid out yet: window less panel padding

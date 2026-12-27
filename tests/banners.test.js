@@ -16,10 +16,11 @@ function ok(cond, what) {
 
 // ---- just enough shell ----
 let effects = true, errors = [], clock = 100, timeline = null, laters = [], removedSources = [];
+let pointer = [500, 700];
 const global = {
     settings: { get_boolean: () => effects },
     logError: e => errors.push(String(e)),
-    get_pointer: () => [500, 700, 0],
+    get_pointer: () => [...pointer, 0],
 };
 const { Spring, tween } = new Function(read(dir + 'spring.js') + '; return { Spring, tween };')();
 const Ticker = new Function('imports', 'global', read(dir + 'ticker.js') + '; return Ticker;')(imports, global);
@@ -137,7 +138,7 @@ PanelItemTooltip.prototype.show = function () {
     this._tooltip.show();
     this.visible = true;
 };
-const stockShow = PanelItemTooltip.prototype.show;
+const stockShow = PanelItemTooltip.prototype.show, stockText = PanelItemTooltip.prototype.set_text;
 const Tooltips = { Tooltip, PanelItemTooltip };
 
 let regions = [];
@@ -147,7 +148,7 @@ const Main = {
     layoutManager: { _chrome: { modifyActorParams: (actor, params) => regions.push([actor, params]) } },
 };
 const Meta = { LaterType: { BEFORE_REDRAW: 0 }, later_add: (t, fn) => laters.push(fn) };
-const Clutter = { EVENT_PROPAGATE: false };
+const Clutter = { EVENT_PROPAGATE: false, PickMode: { REACTIVE: 1 } };
 const St = { Side: { TOP: 0, RIGHT: 1, BOTTOM: 2, LEFT: 3 } };
 const fakeGLib = { get_monotonic_time: () => clock * 1e6, source_remove: id => removedSources.push(id) };
 let kicks = [];
@@ -522,6 +523,98 @@ fx.unpatchTooltips();
 ok(n3._tooltip.translation_x === 0 && n3._tooltip.translation_y === 0 && d3.handlers.size === 0 &&
    n3._tooltip.handlers.size === 0, 'disabled: the followed name is let go');
 fx.patchTooltips();
+
+// ---- between two dock icons the name stays a moment ----
+const list = new Actor({ x: 90, y: 715, width: 180 });   // the window list, and the box of its icons
+const row = list.add(new Actor());
+// what an event would hit: an icon, else the list, else the desktop
+global.stage = { get_actor_at_pos: (mode, x, y) => {
+    const inside = a => x >= a.x && x < a.x + a.width && y >= a.y && y < a.y + 48;
+    return row.kids.find(a => !a.dead && inside(a)) || (inside(list) ? list : new Actor());
+} };
+const spot = (x, name) => {
+    const a = row.add(new Actor({ x, y: 720, width: 48, visible: true }));
+    const tip = new PanelItemTooltip(a, St.Side.BOTTOM);
+    tip.set_text('');
+    a._delegate = { groupState: { tooltip: tip, appName: name, metaWindows: [] } };
+    return [a, tip];
+};
+const [r1, h1] = spot(100, 'one'), [r2, h2] = spot(155, 'two'), [r3, h3] = spot(210, 'three');
+const on = x => { pointer = [x, 740]; };
+const up = tip => tip._tooltip.visible;
+// Cinnamon hides on leave; the window list empties and hides again 50 ms later
+const leaveTo = x => { on(x); h1.hide(); };
+const startOnOne = () => { frame(500); on(124); open(h1); frames(12); };
+
+startOnOne();
+let hides = blurTipHides;
+leaveTo(151);
+ok(up(h1) && blurTipHides === hides, 'just left, between two icons: the name stays');
+h2.hide(); h3.hide();   // Cinnamon hides names that were never up, after a relayout
+ok(up(h1), "another icon's hide leaves it alone");
+frames(3); close(h1);
+ok(up(h1) && h1._tooltip.translation_x === 0 && h1.text === 'app', `and is not emptied 50 ms later (${h1.text})`);
+let held = 3;
+while (up(h1) && held < 30) { frame(); held++; }
+ok(held >= 4 && held <= 6 && blurTipHides === hides + 3 && h1.text === '' && idle(), `gone after 80 ms (${held} frames)`);
+
+startOnOne();
+leaveTo(151); frame();
+on(170); r2.emit('enter-event');
+ok(!up(h1) && up(h2) && h2.text === 'two' && h2._tooltip.opacity === 255 && idle(),
+    'the neighbour entered: the old name goes at once and the next is there');
+h2.hide();
+
+// the pointer is read ahead of the events: over the neighbour a frame before its enter-event
+startOnOne();
+leaveTo(151); frame();
+on(170); frame();
+ok(up(h1) && !up(h2), 'over the neighbour, not yet entered: the old name is still there');
+h1.hide();
+ok(up(h1), "also through the window list's second hide");
+r2.emit('enter-event');
+ok(!up(h1) && up(h2) && idle(), 'and swaps when it is');
+h2.hide();
+startOnOne();
+leaveTo(151); frame();
+on(170); frames(6);
+ok(!up(h1) && idle(), 'no enter-event at all: gone when the hold ends');
+
+startOnOne();
+leaveTo(151); frame();
+pointer = [151, 650]; frame();
+ok(!up(h1) && idle(), 'gone at once when the pointer leaves the row from between them');
+
+startOnOne();
+leaveTo(80);
+ok(!up(h1) && idle(), 'leaving past the end of the row hides at once');
+startOnOne();
+on(124); h1.hide();
+ok(!up(h1), 'a press on the icon hides at once');
+startOnOne();
+leaveTo(151); frames(3); close(h1); on(146); r1.emit('enter-event'); frames(8);
+ok(up(h1) && h1.text === 'app' && idle(), 'back on its own icon: it stays, named');
+h1.hide();
+ok(!up(h1), 'and hides as usual afterwards');
+// the icon slid back under a resting pointer: no enter-event, so no leave-event would ever hide it
+startOnOne();
+leaveTo(151); frames(3); on(146); frames(8);
+ok(!up(h1) && idle(), 'its own icon under a resting pointer, never entered: gone when the hold ends');
+
+startOnOne();
+leaveTo(151); r1.destroy(); h1._tooltip.destroy();
+ok(idle(), 'destroyed while held: nothing ticks');
+on(175); open(h2); frames(12); on(206); h2.hide();
+ok(up(h2), 'held again');
+on(230); open(h3);
+ok(!up(h2) && up(h3), "another one's own show drops it");
+h3.hide();
+frame(500);
+on(175); open(h2); frames(12); on(206); h2.hide();
+fx.unpatchTooltips();
+ok(!up(h2) && idle() && PanelItemTooltip.prototype.set_text === stockText, 'disabled while held: hidden, set_text restored');
+fx.patchTooltips();
+pointer = [500, 700];
 
 frame(500);
 open(t3); frame();

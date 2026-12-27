@@ -2,7 +2,7 @@
     "uuid": "glass-motion@liquid-glass",
     "name": "Glass Motion",
     "description": "One motion system for window open, close, maximize, unmaximize and tiling: cubic-bezier curves, separate opacity timing, a geometry morph that reveals the window instead of stretching it, and a small settle at the end. Minimize/unminimize stay with Magic Lamp. Written for this machine by liquid-glass-project.",
-    "version": "1.2",
+    "version": "1.3",
     "cinnamon-version": ["6.4", "6.6"],
     "author": "liquid-glass-project",
     "url": "https://github.com/Nandaffa631/linux-mint-1984/tree/main/extensions/glass-motion@liquid-glass"

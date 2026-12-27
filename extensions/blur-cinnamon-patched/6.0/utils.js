@@ -39,7 +39,8 @@ let viewportErrorLogged = false;
 // Other extensions with their own copy of this code (Rounded Corners, on every window that is not
 // maximised) would still collect in the middle of motion, so what they ask for waits here too.
 const FB_GC_SETTLE_MS = 1000;             // first look after something new was pinned
-const FB_GC_RETRY_MS = 2000;              // no look is sooner than this after the one before
+// while one is pending, no look is sooner than this after the one before (but at FB_GC_NOW_MB)
+const FB_GC_RETRY_MS = 2000;
 const FB_GC_IDLE_MS = 4000;               // without input for this long, nobody is waiting for a frame
 const FB_GC_QUIET_MB = 48;                // from here on, springs at rest and a short pause are enough
 const FB_GC_PAUSE_MS = 500;               // that pause: a workspace slide or window animation is over
@@ -50,23 +51,29 @@ let fbGcForced = false;
 let fbGcPauseLooks = 0;
 let fbGcPinned = 0;                       // bytes, an estimate on the high side
 let fbGcCount = 0, fbGcLastMs = 0, fbGcAt = 0;
-let fbGcSizes = new WeakMap();            // actor -> size of its textures
 
 // The same texture again pins nothing new, a new size is a new texture. Only the actor is known here,
 // not which of its effects is painting. Each has a texture of its own, all of one size (no effect here
 // changes the paint volume): remember the last size and charge a change for every effect, also a change
 // back to an earlier one. This is kept across collections: fetching the live texture again costs nothing
-// until it is replaced, and a surface that only repaints must not ask again.
+// until it is replaced, and a surface that only repaints must not ask again. So the size is a property of
+// the actor: a WeakMap is keyed by the JS wrapper, and a wrapper with no JS state of its own does not
+// survive a collection although its actor lives.
 function newlyPinnedBytes(actor, width, height) {
     let bytes = width * height * 4;
     if (!actor)
         return bytes;                     // cannot tell, so count it
     let effects = Math.max(1, actor.get_effects().length);
     let size = width + 'x' + height + 'x' + effects;
-    if (fbGcSizes.get(actor) === size)
+    if (actor._lgGcSize === size)
         return 0;
-    fbGcSizes.set(actor, size);
+    actor._lgGcSize = size;
     return bytes * effects;
+}
+
+function forgetSizes(actor) {
+    delete actor._lgGcSize;
+    actor.get_children().forEach(forgetSizes);
 }
 
 function recordFramebufferGC() {
@@ -202,7 +209,7 @@ function cancelFramebufferGC() {
     fbGcForced = false;
     fbGcPauseLooks = 0;
     fbGcPinned = fbGcCount = fbGcLastMs = fbGcAt = 0;
-    fbGcSizes = new WeakMap();
+    forgetSizes(global.stage);
     delete global.lgGC;
 }
 

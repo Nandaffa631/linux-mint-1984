@@ -176,6 +176,18 @@ test('edges that touch the monitor are never passed, nor left by the swell', () 
     }
 });
 
+test('an axis with an edge at the screen follows the plain curve on both edges', () => {
+    for (const dst of [WORK, rect(0, 0, 683, 728)]) {
+        const r = D.rectAt(FLOAT, dst, 1.012, SCREEN, 0.9), plain = D.rectAt(FLOAT, dst, 0.9, SCREEN, 0.9);
+        check(JSON.stringify(r) === JSON.stringify(plain), JSON.stringify([dst, r, plain]));
+        check(D.pinned(dst, SCREEN), 'pinned ' + JSON.stringify(dst));
+    }
+    const top = rect(300, 0, 500, 400);
+    const r = D.rectAt(FLOAT, top, 1.012, SCREEN, 0.9);
+    check(r.x < top.x && r.y > 0, 'free axis swells, pinned one is still on its way ' + JSON.stringify(r));
+    check(!D.pinned(top, SCREEN) && !D.pinned(FLOAT, SCREEN) && !D.pinned(SCREEN, null), 'pinned');
+});
+
 test('a floating window still swells on its way back', () => {
     const r = D.rectAt(SCREEN, FLOAT, 1.01, SCREEN);
     check(r.x > FLOAT.x && r.y > FLOAT.y && r.width < FLOAT.width && r.height < FLOAT.height, JSON.stringify(r));
@@ -210,8 +222,27 @@ function shell() {
         _checkDimming() {},
         _mapWindowDone(c, a) { if (this._mapping.delete(a)) { a.scale = 1; a.opacity = 255; } },
         _destroyWindowDone(c, a) { this._destroying.delete(a); },
-        _sizeChangeWindowDone(c, a) { if (this._resizing.delete(a)) env.completed.push(a); },
+        // Cinnamon 6.6.9's own bookkeeping
+        _clearSizeAnimationInfo(a) {
+            if (!a.__animationInfo) return false;
+            a.__animationInfo.clone.destroy();
+            delete a.__animationInfo;
+            return true;
+        },
+        _sizeChangeWindowDone(c, a) {
+            if (this._resizing.delete(a)) {
+                a.translation_x = 0;
+                a.translation_y = 0;
+                this._clearSizeAnimationInfo(a);
+            }
+            if (this._resizePending.delete(a)) answer(a);
+        },
     };
+    // Muffin counts the unanswered changes of a window and warns when there is an answer too many
+    function answer(a) {
+        check(a.owed > 0, 'completed_size_change once too often');
+        a.owed--;
+    }
     const global = {
         display: { get_grab_op: () => 0, get_monitor_geometry: () => SCREEN },
         window_manager: {
@@ -244,22 +275,57 @@ function shell() {
     env.wm = wm;
     env.actors = actors;
     env.emit = (name, actor) => signals.filter(s => s[0] === name).forEach(s => s[1]({
-        completed_size_change() {}, completed_map() {}, completed_destroy() {},
+        completed_size_change: answer, completed_map() {}, completed_destroy() {},
     }, actor));
+    // Muffin's 'kill-window-effects': Cinnamon's handler, then ours
+    env.kill = actor => {
+        wm._sizeChangeWindowDone({ completed_size_change: answer }, actor);
+        env.emit('kill-window-effects', actor);
+    };
+    // Muffin sends that kill before every 'size-change'; then Cinnamon's handler (_prepareAnimationInfo), all
+    // before the window has its new size
+    env.change = (actor, dst) => {
+        env.kill(actor);
+        const clone = actorStub({ destroy() { this.dead = true; this.emit('destroy'); } });
+        actor.owed++;
+        if (wm._clearSizeAnimationInfo(actor)) answer(actor);
+        wm._resizePending.add(actor);
+        actor.__animationInfo = { clone, oldRect: actor.rect };
+        actor.rect = dst;
+        return clone;
+    };
     // a window going from `src` to `dst`, with no client side shadow
-    env.resize = (src, dst) => {
-        const clone = actorStub();
-        const actor = actorStub({
-            __animationInfo: { clone, oldRect: src },
-            meta_window: { get_frame_rect: () => dst, get_buffer_rect: () => dst, get_monitor: () => 0 },
-        });
+    env.window = src => {
+        const actor = actorStub({ rect: src, owed: 0 });
+        actor.meta_window = {
+            get_frame_rect: () => actor.rect, get_buffer_rect: () => actor.rect, get_monitor: () => 0,
+        };
         actors.push(actor);
+        return actor;
+    };
+    env.resize = (src, dst) => {
+        const actor = env.window(src);
+        const clone = env.change(actor, dst);
         env.emit('size-changed', actor);
         return { actor, clone };
     };
     env.play = seen => {
         for (let i = 0; i < 100 && env.running; i++) { env.tick(1000 / 60); if (seen) seen(); }
         check(!env.running && env.held === 0, 'still running or held');
+    };
+    // where the window is drawn, from its translation and clip
+    env.drawn = a => rect(a.rect.x + a.translation_x, a.rect.y + a.translation_y, a.clip[2], a.clip[3]);
+    // the part of that with something in it: the window's contents, or the old picture while it can be seen
+    env.seen = (a, clone) => {
+        const r = env.drawn(a);
+        const side = (s, i) => Math.max(Math.min(r[s], a.rect[s]),
+            clone.dead || clone.opacity < 128 ? 0 : Math.min(r[s], clone.clip[i] * clone.scale));
+        return rect(r.x, r.y, side('width', 2), side('height', 3));
+    };
+    env.balanced = a => {
+        check(a.owed === 0, 'unanswered ' + a.owed);
+        check(!env.wm._resizing.has(a) && !env.wm._resizePending.has(a) && !a.__animationInfo, 'left in Cinnamon');
+        check(a.clip === null && a.translation_x === 0 && a.translation_y === 0, 'left behind');
     };
     return env;
 }
@@ -275,13 +341,139 @@ test('full screen grows the old picture with the window and never opens a gap', 
             if (!actor.clip) return;
             const [, , w, h] = actor.clip, x = actor.translation_x, y = actor.translation_y;
             check(x >= 0 && y >= 0 && x + w <= 1367 && y + h <= 769, 'past the screen ' + [x, y, w, h]);
+            // from a maximised window only the height grows: the picture stays as it is and does not slide
+            if (src === WORK) check(clone.scale === 1, 'scaled ' + clone.scale);
             // the old picture covers the whole rectangle, one factor for both axes
-            check(clone.clip[2] * clone.scale >= w - 1 && clone.clip[3] * clone.scale >= h - 1,
-                  'old contents ' + [clone.clip, clone.scale, w, h]);
+            else check(clone.clip[2] * clone.scale >= w - 1 && clone.clip[3] * clone.scale >= h - 1,
+                       'old contents ' + [clone.clip, clone.scale, w, h]);
             check(clone.clip[2] <= src.width && clone.clip[3] <= src.height, 'clip past the old contents');
         });
-        check(frames === 18, 'frames ' + frames);
-        check(actor.clip === null && actor.translation_x === 0 && actor.translation_y === 0, 'left behind');
+        check(frames === 24, 'frames ' + frames);
+        env.balanced(actor);
+    }
+});
+
+test('maximising and tiling end with a longer landing and no still time', () => {
+    for (const dst of [WORK, rect(0, 0, 683, 728)]) {
+        const env = shell();
+        const { actor } = env.resize(FLOAT, dst);
+        let frames = 0, early = 0;
+        env.play(() => {
+            frames++;
+            if (!actor.clip) return;
+            const r = env.drawn(actor);
+            if (frames < 12 && r.x === dst.x && r.y === dst.y) early++;
+        });
+        check(frames === 22 && !early, 'frames ' + frames + ', arrived early in ' + early);
+        env.balanced(actor);
+    }
+});
+
+test('another change while the window moves starts from where it was last drawn', () => {
+    // [changes, frames after each of them]: pairs, triples, maximise then full screen, early and late presses
+    for (const [steps, wait] of [
+        [[SCREEN, FLOAT], 5], [[SCREEN, FLOAT, SCREEN], 3], [[SCREEN, FLOAT, SCREEN], 1], [[SCREEN, FLOAT, SCREEN], 12],
+        [[WORK, SCREEN], 6], [[SCREEN, WORK], 4], [[WORK, FLOAT, WORK], 0],
+    ]) {
+        const env = shell();
+        const actor = env.window(FLOAT);
+        const what = JSON.stringify([steps, wait]);
+        let clone = null;
+        for (const dst of steps) {
+            const before = actor.clip && env.seen(actor, clone), older = clone;
+            clone = env.change(actor, dst);
+            check(!older || older.dead, 'old picture left ' + what);
+            env.emit('size-changed', actor);
+            check(!clone.dead, 'new picture destroyed ' + what);
+            const now = env.seen(actor, clone);
+            // the new picture cannot fill more than the old one did unless it is scaled up with the window
+            for (const k of before ? ['x', 'y'] : [])
+                check(Math.abs(now[k] - before[k]) <= 1, 'jumped ' + k + ' ' + JSON.stringify([before, now]) + what);
+            for (const k of before ? ['width', 'height'] : [])
+                check(Math.abs(now[k] - before[k]) <= 1, 'jumped ' + k + ' ' + JSON.stringify([before, now]) + what);
+            env.emit('size-changed', actor);   // the app commits again: carries on
+            for (let i = 0; i < wait; i++) env.tick(1000 / 60);
+        }
+        env.play();
+        check(clone.dead, 'picture left ' + what);
+        env.balanced(actor);
+    }
+});
+
+test('the old picture keeps its size unless both its sides grow', () => {
+    // maximise then full screen: it is already as wide as the screen, whatever rectangle the morph starts from
+    const env = shell();
+    const actor = env.window(FLOAT);
+    env.change(actor, WORK);
+    env.emit('size-changed', actor);
+    for (let i = 0; i < 7; i++) env.tick(1000 / 60);
+    const clone = env.change(actor, SCREEN);
+    env.emit('size-changed', actor);
+    check(env.drawn(actor).width < WORK.width / 1.1, 'not in the middle ' + env.drawn(actor).width);
+    env.play(() => check(clone.scale === 1, 'scaled ' + clone.scale));
+    env.balanced(actor);
+});
+
+test('a second press before the new size is there keeps the place, and a stale one is forgotten', () => {
+    for (const presses of [1, 2, 3]) {
+        const env = shell();
+        const { actor, clone: first } = env.resize(FLOAT, SCREEN);
+        for (let i = 0; i < 5; i++) env.tick(1000 / 60);
+        const before = env.seen(actor, first);
+        let clone = env.change(actor, FLOAT);
+        if (presses > 1) clone = env.change(actor, SCREEN);
+        if (presses > 2) clone = env.change(actor, FLOAT);
+        check(!env.running && env.held === 0, 'old morph still runs');
+        env.emit('size-changed', actor);
+        const now = env.drawn(actor);
+        check(Math.abs(now.x - before.x) <= 1 && Math.abs(now.y - before.y) <= 1,
+              'jumped ' + presses + ' ' + JSON.stringify([before, now]));
+        env.play();
+        check(clone.dead, 'picture left');
+        env.balanced(actor);
+    }
+    // killed for something else (minimise): the change after that starts from the window itself
+    const env = shell();
+    const { actor } = env.resize(FLOAT, SCREEN);
+    env.tick(1000 / 60);
+    env.kill(actor);
+    env.change(actor, FLOAT);
+    env.emit('size-changed', actor);
+    const now = env.drawn(actor);
+    check(now.width === SCREEN.width && now.x === SCREEN.x, 'started from a stale place ' + JSON.stringify(now));
+    env.play();
+    env.balanced(actor);
+});
+
+test('disabling with a change on its way leaves that change to Cinnamon', () => {
+    const env = shell();
+    const { actor } = env.resize(FLOAT, SCREEN);
+    env.tick(1000 / 60);
+    const clone = env.change(actor, FLOAT);
+    env.ext.disable();
+    check(!clone.dead && actor.__animationInfo && env.held === 0 && !env.running, 'left running');
+    env.wm._sizeChangeWindowDone(null, actor);   // still pending there, so answered there, once
+    check(actor.owed === 0 && !env.wm._resizePending.has(actor), 'unanswered ' + actor.owed);
+});
+
+test('closing or killing the effects in the middle leaves nothing behind', () => {
+    for (const pending of [false, true]) {
+        const env = shell();
+        const { actor } = env.resize(FLOAT, SCREEN);
+        env.tick(1000 / 60);
+        if (pending) env.change(actor, FLOAT);
+        env.kill(actor);
+        check(!env.running && env.held === 0, 'still running');
+        env.balanced(actor);
+        // and the next change of a window that lives on is answered again
+        env.change(actor, SCREEN);
+        env.emit('size-changed', actor);
+        env.play();
+        env.balanced(actor);
+        env.change(actor, FLOAT);
+        env.emit('size-changed', actor);
+        actor.emit('destroy');
+        check(!env.running && env.held === 0 && !env.timeouts.size, 'destroyed');
     }
 });
 

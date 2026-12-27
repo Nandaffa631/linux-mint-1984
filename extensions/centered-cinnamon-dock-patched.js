@@ -1058,6 +1058,7 @@ function openPanelSettingsDialog(panel) {
 }
 
 function enterEditMode() {
+    lgStopMotion();
     Main.panelManager.panels.forEach(panel => {
         if (!shouldApplyToPanel(panel)) return;
         if (!panel || !panel.actor) return;
@@ -2283,14 +2284,122 @@ function destroyIndicator(panel) {
     state.indicator = null;
 }
 
-// liquid-glass patch: show and hide run on Clutter's frame clock. The old 16 ms timers drifted
-// against the 60 Hz refresh and disagreed with the dock's own rise animation.
-function lgEase(actor, property, value, duration, done, mode = Clutter.AnimationMode.EASE_OUT_CUBIC) {
+// liquid-glass patch: show and hide run on one timeline of our own, which exists only while something
+// moves. Clutter's ease() counts wall time, so one late frame (the glass being built) made the dock skip
+// part of its rise. Here time is summed from delivered frames, at most 1/30 s each.
+let lgMoves = [];
+let lgClock = null;
+
+// the curves of Clutter's ease modes of the same names
+function lgOutCubic(p) { return 1 - Math.pow(1 - p, 3); }
+function lgInCubic(p) { return p * p * p; }
+function lgInQuad(p) { return p * p; }
+function lgOutBack(p) { let q = p - 1; return q * q * (2.70158 * q + 1.70158) + 1; }
+
+// Like actor.ease(): done(finished) is called once, finished false when the move is replaced or stopped.
+// The property 'scale' moves both axes.
+function lgEase(actor, property, value, duration, done, curve = lgOutCubic) {
+    lgStopEase(actor, property, true);
     actor.remove_transition(property);
-    let params = {duration: duration, mode: mode};
-    params[property] = value;
-    if (done) params.onStopped = finished => { if (finished) done(); };
-    actor.ease(params);
+    let settings = St.Settings.get();   // what ease() did: no motion with effects off, slower when asked
+    duration = settings.animations_enabled ? duration * settings.slow_down_factor : 0;
+    let move = {actor, property, from: property === 'scale' ? actor.scale_x : actor[property],
+                to: value, time: 0, duration, curve, done};
+    if (!(duration > 0)) {
+        lgPlace(move, value);
+        if (done) done(true);
+        return;
+    }
+    move.goneId = actor.connect('destroy', () => lgStopEase(actor));
+    lgMoves.push(move);
+    lgStartClock();
+}
+
+function lgPlace(move, value) {
+    if (move.property === 'scale') move.actor.set_scale(value, value);
+    else if (move.property === 'opacity') move.actor.opacity = Math.trunc(value + 1e-9);
+    else move.actor[move.property] = value;
+}
+
+function lgDrop(move, finished) {
+    let i = lgMoves.indexOf(move);
+    if (i < 0) return;
+    lgMoves.splice(i, 1);
+    move.actor.disconnect(move.goneId);
+    if (move.done) move.done(finished);
+}
+
+// without a property: every move of that actor. keepClock: a new move follows at once
+function lgStopEase(actor, property, keepClock) {
+    for (let move of lgMoves.filter(m => m.actor === actor && (!property || m.property === property)))
+        lgDrop(move, false);
+    if (!keepClock && !lgMoves.length) lgStopClock();
+}
+
+function lgMoving(actor, property) {
+    return lgMoves.some(m => m.actor === actor && m.property === property);
+}
+
+function lgStartClock() {
+    if (lgClock) return;
+    let timeline = new Clutter.Timeline({duration: 1000, repeat_count: -1});
+    lgClock = {timeline, last: 0, id: timeline.connect('new-frame', lgFrame)};
+    Meta.disable_unredirect_for_display(global.display);   // as ease() did while it ran
+    timeline.start();
+}
+
+function lgStopClock() {
+    if (!lgClock) return;
+    lgClock.timeline.disconnect(lgClock.id);
+    lgClock.timeline.stop();
+    lgClock = null;
+    Meta.enable_unredirect_for_display(global.display);
+}
+
+function lgFrame() {
+    if (!lgClock) return;
+    let now = GLib.get_monotonic_time();
+    let dt = lgClock.last ? Math.min((now - lgClock.last) / 1000, 1000 / 30) : 1000 / 60;   // ms
+    lgClock.last = now;
+    let finished = [];
+    for (let move of lgMoves.slice()) {
+        if (!lgMoves.includes(move)) continue;   // stopped by a handler of an earlier one
+        move.time += dt;
+        let p = Math.min(1, move.time / move.duration);
+        try {
+            lgPlace(move, p < 1 ? move.from + (move.to - move.from) * move.curve(p) : move.to);
+        } catch (e) {
+            global.logError('liquid-glass dock motion: ' + e);
+            p = 1;
+        }
+        if (p >= 1) finished.push(move);
+    }
+    // after every value of this frame is in place, as a callback may hide the dock or turn it round
+    for (let move of finished) {
+        try { lgDrop(move, true); } catch (e) { global.logError('liquid-glass dock motion: ' + e); }
+    }
+    if (!lgMoves.length) lgStopClock();
+}
+
+// Disabling, edit mode and a new screen layout: end all motion and leave the dock at rest, shown.
+// Opacity is left to the callers, which all set it.
+function lgStopMotion() {
+    for (let move of lgMoves.slice()) lgDrop(move, false);
+    lgStopClock();
+    Main.panelManager.panels.forEach(panel => {
+        let state = panel && panelStates[panel.panelId];
+        if (!state || !panel.actor) return;
+        state.isShowing = false;
+        state.isHiding = false;
+        state.lgRising = false;
+        if (panel.panelPosition !== imports.ui.panel.PanelLoc.bottom) return;
+        try {
+            panel.actor.y = lgRestY(panel) + (getPanelSetting(panel, "heightOffset") || 0);
+            [panel._leftBox, panel._centerBox, panel._rightBox].forEach(box => { if (box) box.set_scale(1.0, 1.0); });
+            // a hidden dock keeps its line: nothing would bring it back before the next rise and sink
+            if (state.indicator && !state.isHidden) state.indicator.opacity = 0;
+        } catch (e) { global.logError('liquid-glass dock stop: ' + e); }
+    });
 }
 
 function lgIndicator(panel, state, showingDock) {
@@ -2330,16 +2439,19 @@ function showPanel(panel) {
     state.lastCheckState = true;
     lgSyncStrip(panel, state);
 
+    let fromY = panel.actor.y;
     panel.actor.set_scale(1.0, 1.0);
     panel.actor.show();
     panel.actor.raise_top();
 
     resetAllAppletZoom(panel);
     checkAndApplyStyle(panel, false, !below);   // from half way: do not make the window list rebuild icons in view
+    // raise_top() makes Cinnamon place the panel anew, at its edge: turn round from where it was seen
+    if (!below) panel.actor.y = fromY;
     liquidGlassPop(panel, true, below);
     lgIndicator(panel, state, true);
     lgEase(panel.actor, 'opacity', 255, getPanelSetting(panel, "animationTime"),
-           () => { state.isShowing = false; });
+           finished => { if (finished) state.isShowing = false; });
 }
 
 function hidePanel(panel) {
@@ -2371,7 +2483,8 @@ function hidePanel(panel) {
         lgIndicator(panel, state, false);
     }
 
-    lgEase(panel.actor, 'opacity', 0, getPanelSetting(panel, "animationTime"), () => {
+    lgEase(panel.actor, 'opacity', 0, getPanelSetting(panel, "animationTime"), finished => {
+        if (!finished) return;
         state.isHiding = false;
         if (hasActiveMenus(panel)) {
             showPanel(panel);
@@ -2380,7 +2493,7 @@ function hidePanel(panel) {
         state.isHidden = true;
         panel.actor.set_scale(0.0, 0.0);
         lgSyncStrip(panel, state);
-    }, Clutter.AnimationMode.EASE_IN_CUBIC);   // the glass stays visible while it sinks
+    }, lgInCubic);   // the glass stays visible while it sinks
 }
 
 // ---- liquid-glass patch: watching the pointer only when something depends on it ----
@@ -2479,6 +2592,7 @@ function lgDisconnectWake() {
 }
 
 function disableAutoHide(indicatorStatus) {
+    lgStopMotion();
     lgDisconnectWake();
     lgDestroyStrips();
     if (pointerWatcher) {
@@ -2760,9 +2874,8 @@ function applyStyle(panel, forceApply) {
             let animate = (state.widthAnim || sizeDiff > 5) && !state.isHiding && !state.isShowing && state.previousWidth > 0;
             let fromMargin = state.widthAnim ? state.widthAnim.x : (monitor.width - state.previousWidth) / 2;
             lgSetStyle(panel, style);
-            // liquid-glass patch: assigning a property cancels its running transition, which froze the
-            // dock at opacity 0 when a restyle landed during the fade in
-            if (!panel.actor.get_transition('opacity')) panel.actor.opacity = savedOpacity;
+            // liquid-glass patch: a restyle during the fade must leave the opacity to the fade
+            if (!lgMoving(panel.actor, 'opacity')) panel.actor.opacity = savedOpacity;
             if (animate) lgSpringWidth(panel, state, fromMargin, desiredMargin, monitor.width);
             state.previousWidth = desiredWidth;
             state.previousPadding = totalPadding;
@@ -2799,7 +2912,7 @@ function applyStyle(panel, forceApply) {
                 'margin-bottom: ' + desiredMargin + 'px;' +
                 'border: 1px solid transparent; box-shadow: none;' +
                 'opacity: ' + transparency + ';');
-            if (!panel.actor.get_transition('opacity')) panel.actor.opacity = savedOpacity;
+            if (!lgMoving(panel.actor, 'opacity')) panel.actor.opacity = savedOpacity;
             state.previousHeight = desiredHeight;
             
             let targetX = state.originalX + adjustedOffset;
@@ -2829,6 +2942,7 @@ function applyStyleToAll() {
 
 function disable() {
     // liquid-glass patch: put the panel boxes back if the dock was hidden when disabled
+    lgStopMotion();
     try {
         Main.panelManager.panels.forEach(panel => {
             if (!panel) return;
@@ -2873,20 +2987,17 @@ function liquidGlassPop(panel, showing, below) {
         let targetY = lgRestY(panel) + heightOffset;
         let rise = Math.round(panel.actor.height * 0.9) + 12;
         let actor = panel.actor;
-        actor.remove_transition('y');
+        lgStopEase(actor, 'y', true);   // first: the move it ends clears lgRising
         if (showing) {
             if (below) actor.y = targetY + rise;      // else carry on from where it is
             state.lgRising = true;
-            actor.ease({
-                y: targetY, duration: animTime + 170, mode: Clutter.AnimationMode.EASE_OUT_BACK,
-                onStopped: finished => { state.lgRising = false; if (finished && !state.isHidden && actor.y !== targetY) actor.y = targetY; },
-            });
+            lgEase(actor, 'y', targetY, animTime + 170, finished => {
+                state.lgRising = false;
+                if (finished && !state.isHidden && actor.y !== targetY) actor.y = targetY;
+            }, lgOutBack);
         } else {
             state.lgRising = true;
-            actor.ease({
-                y: targetY + rise, duration: animTime, mode: Clutter.AnimationMode.EASE_IN_QUAD,
-                onStopped: () => { state.lgRising = false; },
-            });
+            lgEase(actor, 'y', targetY + rise, animTime, () => { state.lgRising = false; }, lgInQuad);
         }
         [panel._leftBox, panel._centerBox, panel._rightBox].forEach(box => {
             if (!box) return;
@@ -2895,9 +3006,9 @@ function liquidGlassPop(panel, showing, below) {
             box.set_pivot_point(0.5, 1.0);
             if (showing) {
                 if (below) box.set_scale(0.85, 0.85);
-                box.ease({scale_x: 1.0, scale_y: 1.0, duration: animTime + 170, mode: Clutter.AnimationMode.EASE_OUT_BACK});
+                lgEase(box, 'scale', 1.0, animTime + 170, null, lgOutBack);
             } else {
-                box.ease({scale_x: 0.9, scale_y: 0.9, duration: animTime, mode: Clutter.AnimationMode.EASE_IN_QUAD});
+                lgEase(box, 'scale', 0.9, animTime, null, lgInQuad);
             }
         });
     } catch (e) { global.logError('liquid-glass dock rise: ' + e); }

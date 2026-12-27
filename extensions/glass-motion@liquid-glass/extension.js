@@ -17,7 +17,7 @@ const Main = imports.ui.main;
 const Meta = imports.gi.Meta;
 const Clutter = imports.gi.Clutter;
 const GObject = imports.gi.GObject;
-const { Driver, morph, overshoot, covers, rectAt } = require('./driver');
+const { Driver, morph, overshoot, covers, pinned, rectAt } = require('./driver');
 
 // ---- motion tokens --------------------------------------------------------------------------------------------
 // cubic-bezier(x1, y1, x2, y2) as a function of x in 0..1 (Newton steps, bisection fallback)
@@ -48,6 +48,8 @@ function bezier(x1, y1, x2, y2) {
         return Y(t);
     };
 }
+// How much a side must grow for the old picture to be scaled with the window
+const GROWS = 1.1;
 const smooth = q => (q <= 0 ? 0 : q >= 1 ? 1 : q * q * (3 - 2 * q));
 
 const CURVE = {
@@ -57,7 +59,7 @@ const CURVE = {
     exit:     bezier(0.30, 0.00, 0.80, 0.15),   // close: accelerates away
     fadeOut:  bezier(0.40, 0.00, 1.00, 1.00),
 };
-const MS = { geometry: 270, settle: 90, fullscreen: 300, enter: 220, enterFade: 150, exit: 180 };
+const MS = { geometry: 270, settle: 90, fullscreen: 400, enter: 220, enterFade: 150, exit: 180 };
 const SCALE = { enter: 0.94, enterDialog: 0.97, exit: 0.95, exitDialog: 0.97 };
 
 const T_NORMAL = Meta.WindowType.NORMAL;
@@ -188,23 +190,47 @@ function destroyWindow(cinnamonwm, actor) {
 }
 
 // ---- C/D. maximize, unmaximize, tile ----------------------------------------------------------------------------
+// Stops an actor's animation and forgets where it was drawn
+function drop(actor) {
+    stop(actor);
+    delete actor.__lgFrom;
+}
+
+// Muffin kills a window's effects just before every 'size-change', so a press while the window still moves ends the
+// morph here, before 'size-changed' can see it. The rectangle last drawn is kept, and the next morph starts there.
+// Runs after Cinnamon's kill handler, which has forgotten a morph's clone but not one still waiting for its size.
+// Pressed again before that size is there, the window has not been drawn anywhere else, so the rectangle stays. That
+// change has been answered now, and the next _prepareAnimationInfo() would answer for it again if it found the clone.
+function killed(cinnamonwm, actor) {
+    const drawn = actor.__lgRect;   // the morph's done() deletes it
+    stop(actor);
+    if (drawn)
+        actor.__lgFrom = drawn;
+    else if (!Main.wm._clearSizeAnimationInfo(actor))
+        delete actor.__lgFrom;
+}
+
 // The window is not scaled. Its visible rectangle R morphs from the old frame to the new one: the new contents are
 // moved with R's corner and clipped to R's size (like a very fast live resize, so nothing is stretched), and the old
 // contents (Cinnamon's clone) ride on top, clipped the same way, and fade out early.
 // Going full screen the old contents also grow with R (same factor both ways, so still not stretched): the picture
-// expands as one piece, with no edge between old and new while they cross-fade.
+// expands as one piece, with no edge between old and new while they cross-fade. Not when one side of the old picture
+// hardly grows (from maximised): the factor of the other side would slide the contents along it.
 function sizeChangedWindow(cinnamonwm, actor) {
     const wm = Main.wm;
     if (!actor.__animationInfo)
         return;
     // Muffin emits 'size-changed' several times for one maximize (each time the app commits a buffer at the new
     // size), so a morph that is already running must simply carry on, as in Cinnamon. (A first version stopped it
-    // here and every morph ended after one frame: reports/probe-size-change.txt.)
+    // here and every morph ended after one frame: reports/probe-size-change.txt.) A new change went through killed().
     if (wm._resizing.has(actor))
         return;
+    stop(actor);
 
     const clone = actor.__animationInfo.clone;
-    const src = actor.__animationInfo.oldRect;
+    const old = actor.__animationInfo.oldRect;    // the size of the old picture
+    const src = actor.__lgFrom || old;            // where this morph starts
+    delete actor.__lgFrom;
     const win = actor.meta_window;
     const dst = win.get_frame_rect();
 
@@ -224,50 +250,59 @@ function sizeChangedWindow(cinnamonwm, actor) {
     let cloneAlive = true;
     const cloneId = clone.connect('destroy', () => { cloneAlive = false; });
 
-    // Frame position inside the window actor (client-side shadows / invisible borders). Read every frame: when the
-    // signal arrives the app has often not yet sent its buffer at the new size, so the margins are still the old
-    // ones (a maximized CSD window has none, a normal one 45x29 px here).
-    const margins = () => {
-        const f = win.get_frame_rect(), b = win.get_buffer_rect();
-        return [f.x - b.x, f.y - b.y];
-    };
     const grow = dst.width * dst.height >= src.width * src.height;
     // Old contents fade window (share of the time). Shrinking first used 0.10-0.70, and the slow-motion capture
     // (screenshots/motion32-unmax-grid.png) showed the two layouts ghosting over each other mid-way; both
     // directions now fade the old contents out in the first 40 %, while R is still moving fast.
     const [f0, f1] = grow ? [0.0, 0.40] : [0.0, 0.40];
 
-    // Monitor the window ends up on: rectAt() keeps the swell from opening gaps along its edges
+    // Monitor the window ends up on: rectAt() does not swell towards its edges
     let monitor = null;
     try { monitor = global.display.get_monitor_geometry(win.get_monitor()); } catch (e) {}
     const full = covers(dst, monitor);
+    // by the old picture, not by src: after a second press it may already be as wide as the screen
+    const scales = full && dst.width >= GROWS * old.width && dst.height >= GROWS * old.height;
 
-    // A window that fills the screen has nowhere to swell to: it takes a little longer over the same soft
-    // landing and ends there, with no settle time in which nothing would move.
-    const D = (full ? MS.fullscreen : MS.geometry) * speed(), T = full ? D : D + MS.settle * speed();
-    const over = full ? 0 : overshoot(Math.max(Math.abs(dst.x - src.x), Math.abs(dst.y - src.y),
+    // A window at the screen edges has nowhere to swell to: it takes the settle time for a longer landing and
+    // ends there, with no time in which nothing would move.
+    const held = pinned(dst, monitor);
+    const D = (full ? MS.fullscreen : MS.geometry + (held ? MS.settle : 0)) * speed();
+    const T = held ? D : D + MS.settle * speed();
+    const over = held ? 0 : overshoot(Math.max(Math.abs(dst.x - src.x), Math.abs(dst.y - src.y),
         Math.abs(dst.width - src.width), Math.abs(dst.height - src.height)));
 
     run(actor, T, progress => {
         const p = Math.min(1, progress * T / D);      // share of the morph itself, for the cross-fade
         const e = morph(progress * T, D, T, over, CURVE.geometry);
-        const { x: rx, y: ry, width: rw, height: rh } = rectAt(src, dst, e, monitor);
-        const [offX, offY] = margins();
+        const r = rectAt(src, dst, e, monitor, CURVE.geometry(p));
+        const { x: rx, y: ry, width: rw, height: rh } = r;
+        // Frame position inside the window actor (client-side shadows / invisible borders). Read every frame: when
+        // the signal arrives the app has often not yet sent its buffer at the new size, so the margins are still the
+        // old ones (a maximized CSD window has none, a normal one 45x29 px here).
+        const f = win.get_frame_rect(), b = win.get_buffer_rect();
         actor.translation_x = Math.round(rx - dst.x);
         actor.translation_y = Math.round(ry - dst.y);
-        actor.set_clip(offX, offY, Math.round(rw), Math.round(rh));
+        actor.set_clip(f.x - b.x, f.y - b.y, Math.round(rw), Math.round(rh));
+        // how much of R has something in it: the window's contents, and the old picture while it can still be seen
+        let seenW = Math.min(rw, f.width), seenH = Math.min(rh, f.height);
         if (cloneAlive) {
             clone.set_position(Math.round(rx), Math.round(ry));
-            const k = full ? Math.max(rw / src.width, rh / src.height) : 1;
-            if (full) clone.set_scale(k, k);
+            const k = scales ? Math.max(1, rw / old.width, rh / old.height) : 1;
+            if (scales) clone.set_scale(k, k);
             // the clip is in the clone's own, unscaled pixels: rounding it there would leave a sliver when scaled up
-            clone.set_clip(0, 0, Math.min(Math.round(rw) / k, src.width), Math.min(Math.round(rh) / k, src.height));
+            clone.set_clip(0, 0, Math.min(Math.round(rw) / k, old.width), Math.min(Math.round(rh) / k, old.height));
             clone.opacity = Math.round(255 * (1 - smooth((p - f0) / (f1 - f0))));
+            if (clone.opacity >= 128) {
+                seenW = Math.max(seenW, Math.min(rw, old.width * k));
+                seenH = Math.max(seenH, Math.min(rh, old.height * k));
+            }
         }
+        actor.__lgRect = { x: rx, y: ry, width: seenW, height: seenH };
     }, () => {
         try { actor.remove_clip(); } catch (e) {}
         actor.translation_x = 0;
         actor.translation_y = 0;
+        delete actor.__lgRect;
         if (cloneAlive) { try { clone.disconnect(cloneId); } catch (e) {} }
         wm._sizeChangeWindowDone(cinnamonwm, actor);   // through Main.wm: Blur Cinnamon re-syncs its clips here
     });
@@ -339,11 +374,11 @@ function enable() {
     }
     Main.wm.__lgMotionBlocked = blocked;
     // After Cinnamon's own kill handler: also stop our frame drivers and drop clips.
-    ours.push(global.window_manager.connect('kill-window-effects', (cinnamonwm, actor) => stop(actor)));
+    ours.push(global.window_manager.connect('kill-window-effects', killed));
 }
 
 function disable() {
-    global.get_window_actors().forEach(a => stop(a));
+    global.get_window_actors().forEach(a => drop(a));
     if (driver) driver.finishAll();   // any whose actor is no longer listed
     for (const id of ours) {
         try { global.window_manager.disconnect(id); } catch (e) {}

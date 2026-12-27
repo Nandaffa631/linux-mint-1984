@@ -19,7 +19,10 @@ const HOP_SECONDS = 0.38;
 const RESTITUTION = 0.36;    // the small last rebound
 const MAX_HOPS = 3;          // while waiting for the window
 const MAX_FLOAT = 40;        // px between a floating dock and the screen edge
-const CARRY = 0.5;           // of an icon width: pointer travel per frame that the wave takes over at once
+const CARRY = 0.5;           // of an icon width: the most the wave is carried along in one frame
+const CARRY_TAU = 0.03;      // s, how fast the carried speed follows the pointer's
+const CARRY_DONE = 5;        // px/s, a carried speed that has died out
+const SUNK = 0.1;            // of the wave's rise: below this it counts as at rest
 
 var Dock = class {
     constructor(ticker, sway) {
@@ -44,6 +47,7 @@ var Dock = class {
         this._at = new Spring('track', 0, 0.1);
         this._rise = new Spring('influence', 0, 0.001);
         this._pointerX = 0;           // at the last step inside
+        this._speed = 0;              // px/s, the pointer's, smoothed: it carries the wave
         this._wave = 0;               // middle of the wave on the resting row; stays put while it sinks
         this._pressed = null;
         this._job = {};               // ticker key
@@ -372,16 +376,22 @@ var Dock = class {
         const last = sized.length ? sized[sized.length - 1].x + sized[sized.length - 1].w / 2 : 0;
         const rise = this._rise;
         if (entered) {
-            // A wave at rest rises in place. One still sinking glides on from where it is drawn now.
+            // A wave at rest, or all but, rises in place. One still sinking glides on from where it is
+            // drawn now.
             const gain = rise.x * (MAX_SCALE - 1);
-            this._at.set(rise.x === 0 ? px
+            this._speed = 0;
+            this._at.set(rise.x < SUNK ? px
                 : wx + this._wave - gain * Maths.centreShift(this._wave, first, last, width, reach));
         } else if (inside) {
             // The spring alone would trail a gliding pointer by 40 ms, half an icon at speed. So the
             // wave is carried along, and the spring only closes what is left: a leap or a way back in.
-            const travel = px - this._pointerX, most = CARRY * width;
-            this._at.x += Math.max(-most, Math.min(most, travel));
-            if (travel) busy = true;   // still gliding: keep the frame clock instead of restarting it
+            // Carried by a smoothed speed, not by each frame's travel: mouse events fall unevenly on
+            // frames, and the icons would show it, and stop dead with the pointer.
+            const most = CARRY * width;
+            this._speed += ((px - this._pointerX) / dt - this._speed) * (1 - Math.exp(-dt / CARRY_TAU));
+            this._at.x += Math.max(-most, Math.min(most, this._speed * dt));
+            if (Math.abs(this._speed) < CARRY_DONE) this._speed = 0;
+            else busy = true;   // still gliding: keep the frame clock instead of restarting it
         }
         rise.to(inside ? 1 : 0);
         if (rise.step(dt)) busy = true;
@@ -419,6 +429,7 @@ var Dock = class {
         }
         this._items.clear();
         this._rise.set(0);
+        this._speed = 0;
         this._hovering = false;
         this._row = null;
         this._pressed = null;

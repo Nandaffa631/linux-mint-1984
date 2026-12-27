@@ -64,7 +64,7 @@ function enable() {
     const settings = dockSettings();
     ticker = new Ticker();
     global.lgBusy = () => !!(ticker && ticker.busy);   // Blur Cinnamon postpones its gc() while true
-    sway = new Sway(ticker);
+    sway = new Sway(ticker, undefined, motionOn);
     dock = new Dock(ticker, sway);
     topBar = new TopBar(ticker, sway, { gap: settings.top.lgGap ?? 6, floating: settings.top.lgFloating !== false });
 
@@ -601,13 +601,18 @@ function stopFrameStats() {
 // Like macOS, show the name centred above the (possibly magnified) icon instead. For the floating top
 // bar Cinnamon assumes a panel that starts at the screen edge: move those below the bar.
 // The first tooltip fades and grows in; going straight on to a neighbour shows its name at once.
+// Between two dock icons the old name stays a moment, or it would blink on the way across.
 const TOOLTIP_GAP = 6;
 const TIP_SECONDS = 0.14, TIP_FROM = 0.94;
 const TIP_WARM = 0.15;          // seconds after one tooltip left in which its neighbour is instant
 let tipJob = null;              // the tooltip that is growing in
+const TIP_HOLD = 0.08;          // seconds a dock name stays while the pointer is between two icons
+let tipHeld = null;             // {tooltip, job, gone, empty}: the name that is being kept up
+let tipDropping = false;        // its put-off hide is running: nothing holds that one again
 let tipHiddenAt = -Infinity;
 let dropNeighbours = null;      // stops listening for the pointer reaching a neighbour
 let tipHideBefore = null;       // PanelItemTooltip's own hide, if it had one
+let tipTextBefore = null;       // and its own set_text
 let tipFollow = null;           // {tooltip, stop}: the dock name that stays on its moving icon
 
 function seconds() {
@@ -711,6 +716,80 @@ function tooltipOf(actor) {
         .find(t => t && t.item === actor && t._panelItem) || null;
 }
 
+// The dock icon under the pointer, asked the way events are: an icon that is being restyled reports a
+// wrong size for a frame
+function iconUnderPointer(row) {
+    const [px, py] = global.get_pointer();
+    for (let a = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, px, py); a; a = a.get_parent()) {
+        if (a.get_parent() === row) return a;
+    }
+    return null;
+}
+
+// whether the pointer is in the dock's row, but on no icon
+function betweenIcons(tooltip) {
+    const item = tooltip.item;
+    if (tooltip.orientation !== St.Side.BOTTOM || !item || !item._delegate || !item._delegate.groupState) return false;
+    const row = item.get_parent();
+    if (!row || !row.get_parent() || iconUnderPointer(row)) return false;
+    const [px, py] = global.get_pointer();
+    const [x, y] = row.get_parent().get_transformed_position();
+    const [w, h] = row.get_parent().get_transformed_size();
+    return px >= x && px < x + w && py >= y && py < y + h;
+}
+
+// true: the name stays up for now. The frame clock looks where the pointer goes: between the icons
+// no event says when it has left the row.
+function holdTooltip(tooltip) {
+    if (tipDropping) return false;
+    if (tipHeld && tipHeld.tooltip === tooltip) {
+        // the window list's second hide can find the pointer on a neighbour, not yet entered
+        const icon = iconUnderPointer(tooltip.item.get_parent());
+        if (icon ? icon !== tooltip.item : betweenIcons(tooltip)) return true;
+        dropHeldTooltip();   // a press, or out of the row: hide it now
+        return false;
+    }
+    // Cinnamon also hides names that were never up, after every relayout: those leave the kept one alone
+    if (!ticker || tooltip._tooltip.is_finalized() || !tooltip._tooltip.visible || !betweenIcons(tooltip))
+        return false;
+    dropHeldTooltip();
+    const held = tipHeld = { tooltip, job: null, gone: 0, empty: false };
+    // its icon can go away meanwhile, and takes the label with it
+    held.gone = tooltip._tooltip.connect('destroy', () => releaseHeldTooltip());
+    held.job = tween(ticker, TIP_HOLD, () => {
+        // Over an icon, wait for its enter-event: the pointer is read ahead of the events, and an icon
+        // that slid under a resting pointer gets none. Its name would then stay up for good, because
+        // without an enter-event no leave-event follows.
+        if (tipHeld !== held || iconUnderPointer(tooltip.item.get_parent()) || betweenIcons(tooltip)) return;
+        dropHeldTooltip();
+    }, () => { if (tipHeld === held) dropHeldTooltip(); });
+    watchNeighbours(tooltip);
+    return true;
+}
+
+// stops keeping it, and leaves it on screen
+function releaseHeldTooltip() {
+    const held = tipHeld;
+    if (!held) return null;
+    tipHeld = null;
+    held.job.cancel();
+    held.tooltip._tooltip.disconnect(held.gone);
+    return held;
+}
+
+// the hide that was put off, with the emptying the window list wanted meanwhile
+function dropHeldTooltip() {
+    const held = releaseHeldTooltip();
+    if (!held || held.tooltip._tooltip.is_finalized()) return;
+    tipDropping = true;
+    try {
+        held.tooltip.hide();
+    } finally {
+        tipDropping = false;
+    }
+    if (held.empty) held.tooltip.set_text('');
+}
+
 // Cinnamon waits 300 ms before every tooltip. Coming straight from one that was up, the neighbour's
 // must not wait, and only its own enter-event says which neighbour the pointer reached.
 function watchNeighbours(tooltip) {
@@ -719,6 +798,13 @@ function watchNeighbours(tooltip) {
     const parent = item && item.get_parent();
     if (!parent) return;
     const watched = new Map();   // actor -> [enter id, destroy id]
+    // back on its own icon while the name is kept: it just stays
+    if (tipHeld && tipHeld.tooltip === tooltip) {
+        watched.set(item, [item.connect('enter-event', () => {
+            if (tipHeld && tipHeld.tooltip === tooltip) releaseHeldTooltip();
+            return Clutter.EVENT_PROPAGATE;
+        }), item.connect('destroy', () => watched.delete(item))]);
+    }
     dropNeighbours = () => {
         for (const [actor, ids] of watched) ids.forEach(id => actor.disconnect(id));
         watched.clear();
@@ -728,7 +814,8 @@ function watchNeighbours(tooltip) {
         if (!next) continue;
         // connected after Cinnamon's own handler, which has just started the wait
         watched.set(actor, [actor.connect('enter-event', () => {
-            const straight = seconds() - tipHiddenAt <= TIP_WARM;
+            const straight = !!tipHeld || seconds() - tipHiddenAt <= TIP_WARM;
+            dropHeldTooltip();
             stopWatchingNeighbours();
             if (straight) showTooltipNow(next);
             return Clutter.EVENT_PROPAGATE;
@@ -767,6 +854,9 @@ function patchTooltips() {
     originalTooltipShow = proto.show;
     let orig = originalTooltipShow;
     proto.show = function() {
+        // one name at a time; its own again simply carries on
+        if (tipHeld && tipHeld.tooltip !== this) dropHeldTooltip();
+        else releaseHeldTooltip();
         const wasUp = this._tooltip.visible;
         orig.call(this);
         try {
@@ -788,6 +878,7 @@ function patchTooltips() {
     const before = tipHideBefore;
     proto.hide = function() {
         try {
+            if (holdTooltip(this)) return;
             if (tipFollow && tipFollow.tooltip === this) stopFollowing();
             // Cinnamon also hides tooltips that were never up (on every change of key focus)
             if (!this._tooltip.is_finalized() && this._tooltip.visible) {
@@ -801,17 +892,30 @@ function patchTooltips() {
         // looked up each time: Blur Cinnamon hooks Tooltip's hide, before or after us
         return (before || Tooltips.Tooltip.prototype.hide).call(this);
     };
+    // the window list empties a name 50 ms after the pointer left: not while it is being kept up
+    tipTextBefore = Object.prototype.hasOwnProperty.call(proto, 'set_text') ? proto.set_text : null;
+    const textBefore = tipTextBefore;
+    proto.set_text = function(text) {
+        if (tipHeld && tipHeld.tooltip === this) {
+            tipHeld.empty = !text;
+            if (!text) return;
+        }
+        return (textBefore || Tooltips.Tooltip.prototype.set_text).call(this, text);
+    };
 }
 
 function unpatchTooltips() {
     if (!originalTooltipShow) return;
     const proto = Tooltips.PanelItemTooltip.prototype;
     endTooltipGrowth();
+    dropHeldTooltip();
     stopWatchingNeighbours();
     stopFollowing();
     proto.show = originalTooltipShow;
+    if (tipTextBefore) proto.set_text = tipTextBefore;
+    else delete proto.set_text;
     if (tipHideBefore) proto.hide = tipHideBefore;
     else delete proto.hide;
-    originalTooltipShow = tipHideBefore = null;
+    originalTooltipShow = tipHideBefore = tipTextBefore = null;
     tipHiddenAt = -Infinity;
 }

@@ -75,6 +75,7 @@ function page(reduced = false) {
         ghost: () => screen.kids.find(k => k.names.has('ghost')),
         run: () => { while (timers.length) timers.shift().fn(); },
         timers: () => timers.length,
+        delays: () => timers.map(t => t.ms),
     });
 }
 
@@ -98,10 +99,14 @@ ok(p.sent[0].cmd === 'ready', 'ready');
 // selecting keeps the elements
 clock.fire('pointerdown', {clientX: 0, clientY: 0, pointerId: 1});
 ok(p.widgets()[0] === clock && p.widgets()[1] === system, 'same elements after select');
-ok(clock.names.has('sel') && clock.names.has('drag') && clock.names.has('moving'), 'lifted at once, blur rests');
+ok(clock.names.has('sel') && clock.names.has('drag'), 'lifted at once');
+ok(!clock.names.has('moving'), 'a press leaves the glass alone');
+clock.fire('pointermove', {clientX: 0, clientY: 0});
+ok(!clock.names.has('moving') && !p.ghost().names.has('on') && p.items[0].x === 1040, 'a move of nothing is no move');
 ok(!p.ghost().names.has('on'), 'no outline for a plain press');
 clock.fire('pointerup'); p.run();
 ok(!clock.names.has('drag') && !clock.names.has('moving') && clock.names.has('sel'), 'put down');
+ok(!clock.log.includes('+moving') && !clock.log.includes('+drop') && !p.dirty, 'a click: glass untouched, nothing to save');
 ok(p.items[0].x === 1040 && p.items[0].y === 48, 'a click moves nothing');
 p.screen.fire('pointerdown');
 ok(!clock.names.has('sel') && p.ids.remove.disabled, 'deselect');
@@ -112,6 +117,7 @@ const s = p.scale, baseX = px(clock.style.left), baseY = px(clock.style.top);
 clock.fire('pointermove', {clientX: 63, clientY: 129});
 ok(clock.style.transform === 'translate(-37px, 29px)' && clock.style.transition === 'none', 'follows the pointer exactly');
 ok(px(clock.style.left) === baseX && px(clock.style.top) === baseY, 'left/top untouched during drag');
+ok(clock.names.has('moving') && !p.dirty, 'blur rests from the first real move');
 const snap = v => Math.round(v / 8) * 8;
 const wantX = snap(1040 - 37 / s), wantY = snap(48 + 29 / s);
 ok(p.items[0].x === wantX && p.items[0].y === wantY, 'data is the grid place');
@@ -121,7 +127,29 @@ ok(!p.ghost().names.has('on') && near(px(clock.style.left), wantX * s), 'left/to
 ok(clock.style.transform === 'translate(0px, 0px)' && /^transform 240ms .* 0ms$/.test(clock.style.transition), 'settles');
 ok((clock.on.pointermove || []).length === 0 && (clock.on.pointerup || []).length === 0, 'listeners gone');
 ok(p.dirty, 'dirty after drop');
+ok(clock.names.has('drop') && clock.names.has('moving'), 'on top while it settles');
 p.run();
+ok(!clock.names.has('drop') && !clock.names.has('moving'), 'settled');
+
+// let go exactly on a grid place: no way to travel, but the card still sinks
+let q = page();
+q.window.loadLayout(LAYOUT());
+let w = q.widgets()[0];
+w.fire('pointerdown', {clientX: 0, clientY: 0, pointerId: 1});
+w.fire('pointermove', {clientX: -8 * q.scale, clientY: 0});
+w.fire('pointerup');
+ok(w.style.transform === '' && w.names.has('moving') && w.names.has('drop') && q.timers() === 1, 'no blur under a sinking card');
+q.run();
+ok(!w.names.has('moving') && !w.names.has('drop') && q.dirty, 'then at rest');
+// there and back again is not a move
+q = page();
+q.window.loadLayout(LAYOUT());
+w = q.widgets()[0];
+w.fire('pointerdown', {clientX: 0, clientY: 0, pointerId: 1});
+w.fire('pointermove', {clientX: 40, clientY: 0});
+w.fire('pointermove', {clientX: 0, clientY: 0});
+w.fire('pointerup'); q.run();
+ok(!q.dirty, 'back where it was: nothing to save');
 
 // arrange: FLIP, staggered, then carried on from mid-glide
 const before = p.widgets().map(w => [px(w.style.left), px(w.style.top)]);
@@ -142,7 +170,14 @@ p.arrange('right');
 const dx = seenAt - px(clock.style.left);
 ok(held === `translate(${dx}px, ${px('0')}px)`, 'starts where it was seen: ' + held);
 ok(/ 0ms$/.test(clock.style.transition), 'no second wait for one already on its way');
+ok(/ 0ms$/.test(system.style.transition), 'nor for the second, which waits only for those that start: ' + system.style.transition);
 delete clock.seen; p.run();
+// both caught mid-glide: neither waits
+p.arrange('left');
+clock.seen = [100, 0]; system.seen = [100, 0];
+p.arrange('right');
+ok([clock, system].every(el => / 0ms$/.test(el.style.transition)), 'the second does not wait either: ' + system.style.transition);
+delete clock.seen; delete system.seen; p.run();
 ok(p.widgets().every(w => !w.names.has('moving')), 'blur back at rest');
 const t = clock.style.transition;
 p.arrange('right');
@@ -188,19 +223,51 @@ music.fire('pointerdown', {clientX: 0, clientY: 0, pointerId: 1}); music.fire('p
 p.keys.keydown({key: 'Delete'});
 ok(p.items.length === 2 && p.ids.remove.disabled, 'gone from the list');
 ok(music.parentElement === p.screen && music.names.has('leave'), 'still fading');
+ok(p.delays().includes(260), 'kept until well after the 160 ms fade: ' + p.delays());
 p.ids.save.click();
 ok(p.sent[p.sent.length - 1].items.length === 2, 'not saved while fading');
 p.run();
 ok(!music.parentElement && p.widgets().length === 2, 'removed');
 
 // a resize moves without gliding, and ends a drag
+p.window.saved();
 clock.fire('pointerdown', {clientX: 0, clientY: 0, pointerId: 1});
 p.keys.resize();
-ok(!clock.names.has('drag') && clock.style.transform === '' && p.timers() === 0, 'resize drops and rests');
+ok(!clock.names.has('drag') && clock.style.transform === '' && p.timers() === 1, 'resize drops and rests');   // the toast
+ok(!p.dirty, 'held and not moved: nothing to save');
+clock.fire('pointerdown', {clientX: 0, clientY: 0, pointerId: 1});
+clock.fire('pointermove', {clientX: -80, clientY: 0});
+p.keys.resize();
+ok(!clock.names.has('drag') && p.dirty, 'a resize that ends a real move leaves it to be saved');
+p.run();
 
 // keys are unique
 p.add('clock'); p.add('clock');
 ok(new Set(p.items.map(i => i.key)).size === p.items.length, 'unique keys');
+
+// two new widgets of one kind come back from the save as two
+p = page();
+p.window.loadLayout(LAYOUT());
+p.add('clock'); p.add('clock'); p.run();
+const twins = p.widgets().slice(2), keys2 = p.items.slice(2).map(i => i.key);
+p.window.loadLayout({screen: [1366, 768], top: 40, dock: [383, 700, 600, 68],
+    items: p.items.map((i, n) => ({id: i.id || String(10 + n), kind: i.kind, x: i.x, y: i.y, w: i.w, h: i.h}))});
+ok(p.widgets().length === 4 && twins.every(t => p.widgets().includes(t)), 'two elements stay');
+ok(p.items.slice(2).map(i => i.key).join() === keys2.join() && new Set(keys2).size === 2, 'two keys: ' + p.items.map(i => i.key));
+
+// a column that is full goes on beside it: nothing overlaps at 768 px
+for (const how of ['right', 'left']) {
+    p = page();
+    p.window.loadLayout(LAYOUT());
+    ['calendar', 'music', 'ai', 'localsend', 'system'].forEach(k => p.add(k));
+    p.arrange(how);
+    const l = p.items;
+    ok(l.every(a => a.x >= 16 && a.y >= 40 && a.x + a.w <= 1366 - 16 && a.y + a.h <= 768 - 16), how + ': on the screen');
+    ok(l.every(a => l.every(b => a === b || a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y)),
+       how + ': no overlap ' + JSON.stringify(l.map(i => [i.kind, i.x, i.y])));
+    const xs = [...new Set(l.map(i => i.x))];
+    ok(xs.length > 1 && (how === 'left' ? xs[0] === 24 && xs[1] > 24 : xs[0] === 1040 && xs[1] < 1040), how + ': towards the middle ' + xs);
+}
 
 // reduced motion: same results, nothing travels
 p = page(true);
@@ -220,6 +287,10 @@ ok(!/transition:\s*all/.test(css), 'no transition: all');
 for (const m of css.matchAll(/transition:([^;}]*)/g))
     ok(!/\b(left|top|width|height|box-shadow|background)\b/.test(m[1].replace(/cubic-bezier\([^)]*\)/g, '')), 'animates ' + m[1]);
 ok(/prefers-reduced-motion: reduce/.test(css), 'reduced motion rule');
+ok(css.includes('button.danger:active { transition-duration: 60ms; }') &&
+   css.indexOf('button.danger:active') > css.indexOf('button.danger {'), 'Remove presses in 60 ms like the others');
+ok(+css.match(/\.w\.drag \{ z-index: (\d)/)[1] > +css.match(/\.w\.drop \{ z-index: (\d)/)[1] &&
+   +css.match(/\.w\.drop \{ z-index: (\d)/)[1] > +css.match(/\.ghost \{[^}]*z-index: (\d)/)[1], 'held over dropped over the rest');
 
 print(`${passed} passed, ${failed} failed`);
 System.exit(failed ? 1 : 0);
