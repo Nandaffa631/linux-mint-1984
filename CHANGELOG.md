@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Widgets app: what you move, add or remove right after Save is kept. The answer from the desktop, a moment later, used to put it back.
+- Widgets app: the screen preview gets smaller again with the window.
+- Widgets app: "Two columns (right)" starts two more columns when both are full, so many widgets no longer lie on top of each other.
+
 ## 1984.2.1 (2026-12-27)
 
 - Dock: coming back while it sinks, it turns round from where it is. Before, it leapt up in one frame.

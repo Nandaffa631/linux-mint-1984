@@ -255,6 +255,60 @@ p.window.loadLayout({screen: [1366, 768], top: 40, dock: [383, 700, 600, 68],
 ok(p.widgets().length === 4 && twins.every(t => p.widgets().includes(t)), 'two elements stay');
 ok(p.items.slice(2).map(i => i.key).join() === keys2.join() && new Set(keys2).size === 2, 'two keys: ' + p.items.map(i => i.key));
 
+// what is changed between Save and the desktop's answer is kept, and still to be saved
+const answer = (q, more = {}) => {      // what the desktop has after that Save: new ones get an id, all their size
+    const last = q.sent.filter(m => m.cmd === 'save').pop();
+    return {screen: [1366, 768], top: 40, dock: [383, 700, 600, 68], items: last.items.map((i, n) =>
+        Object.assign({id: i.id || String(20 + n), kind: i.kind, x: i.x, y: i.y, w: 302, h: 120}, more))};
+};
+const pull = (el, dx, dy) => { el.fire('pointerdown', {clientX: 0, clientY: 0, pointerId: 1}); el.fire('pointermove', {clientX: dx, clientY: dy}); };
+p = page();
+p.window.loadLayout(LAYOUT());
+p.add('music'); p.run();
+p.ids.save.click();
+let [m0, m1, m2] = p.widgets(), other = p.items[1].y;
+pull(m0, -200, 60); m0.fire('pointerup');
+const put = [p.items[0].x, p.items[0].y];
+p.window.loadLayout(answer(p)); p.window.saved('ok');
+ok(p.items[0].x === put[0] && p.items[0].y === put[1], 'moved after Save: stays where it was put');
+ok(p.dirty && /not what you changed/.test(p.ids.toast.textContent), 'and is still to be saved, and says so');
+ok(p.items[2].id === '22' && p.items[0].h === 120 && p.items[1].y === other, 'the rest takes its id and size');
+ok(p.widgets().length === 3 && p.widgets()[0] === m0 && m0.item === p.items[0], 'same elements');
+p.ids.save.click();
+ok(p.sent[p.sent.length - 1].items.map(i => i.id).join() === '3,4,22' && p.sent[p.sent.length - 1].items[0].x === put[0],
+   'the next Save sends the move, and no widget twice');
+p.window.loadLayout(answer(p)); p.window.saved('ok');
+ok(!p.dirty && p.ids.toast.textContent === 'ok', 'then all is saved');
+
+p.ids.save.click();
+pull(m1, -300, 0);                      // still in the hand when the answer comes
+p.window.loadLayout(answer(p)); p.window.saved('ok');
+ok(m1.names.has('drag') && /translate\(-300px/.test(m1.style.transform), 'the answer does not take it out of the hand');
+m1.fire('pointermove', {clientX: -320, clientY: 0}); m1.fire('pointerup');
+ok(!m1.names.has('drag') && p.dirty && p.items[1].x < 800, 'and it lands where it is let go');
+
+p.ids.save.click(); p.ids.save.click(); // twice, then a change before either answer
+p.add('ai'); m2.fire('pointerdown', {clientX: 0, clientY: 0, pointerId: 1}); m2.fire('pointerup'); p.ids.remove.click();
+for (let n = 0; n < 2; n++) { p.window.loadLayout(answer(p)); p.window.saved('ok'); }
+ok(p.items.map(i => i.kind).join() === 'clock,system,ai' && p.items[2].id === null && p.dirty,
+   'added and removed after Save: both stand, after two answers too ' + p.items.map(i => i.kind));
+p.run();
+
+// two columns: as ever with a few, and two more beside them when they are full
+p = page();
+p.window.loadLayout(LAYOUT());
+['calendar', 'music', 'ai', 'localsend'].forEach(k => p.add(k));
+p.arrange('grid');
+ok(p.items.every(i => i.x === 1040 || i.x === 728 || i.x === 724), 'six widgets: two columns ' + p.items.map(i => i.x));
+for (const n of [0, 7]) {
+    ['clock', 'calendar', 'system', 'music', 'ai', 'localsend', 'system'].slice(0, n).forEach(k => p.add(k));
+    p.arrange('grid');
+    const l = p.items;
+    ok(l.every(a => l.every(b => a === b || a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y)) &&
+       l.every(a => a.x >= 16 && a.y >= 40 && a.x + a.w <= 1366 - 16 && a.y + a.h <= 768 - 16),
+       `grid, ${l.length} widgets: no overlap, on the screen ` + JSON.stringify(l.map(i => [i.kind, i.x, i.y])));
+}
+
 // a column that is full goes on beside it: nothing overlaps at 768 px
 for (const how of ['right', 'left']) {
     p = page();
@@ -287,6 +341,7 @@ ok(!/transition:\s*all/.test(css), 'no transition: all');
 for (const m of css.matchAll(/transition:([^;}]*)/g))
     ok(!/\b(left|top|width|height|box-shadow|background)\b/.test(m[1].replace(/cubic-bezier\([^)]*\)/g, '')), 'animates ' + m[1]);
 ok(/prefers-reduced-motion: reduce/.test(css), 'reduced motion rule');
+ok(/\.stage-wrap \{[^}]*min-width: 0;/.test(css), 'the preview may get narrower again');
 ok(css.includes('button.danger:active { transition-duration: 60ms; }') &&
    css.indexOf('button.danger:active') > css.indexOf('button.danger {'), 'Remove presses in 60 ms like the others');
 ok(+css.match(/\.w\.drag \{ z-index: (\d)/)[1] > +css.match(/\.w\.drop \{ z-index: (\d)/)[1] &&

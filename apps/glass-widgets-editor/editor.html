@@ -41,7 +41,7 @@
   button:disabled::after { display: none; }
   .grow { flex: 1; }
   .note { font-size: 12px; color: var(--dim); line-height: 1.45; }
-  .stage-wrap { flex: 1; display: flex; align-items: center; justify-content: center; padding: 22px; box-sizing: border-box; }
+  .stage-wrap { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; padding: 22px; box-sizing: border-box; }
   #screen { position: relative; border-radius: 12px; overflow: hidden; background: #000 center / cover no-repeat;
             box-shadow: 0 20px 60px rgba(0,0,0,0.45), 0 0 0 1px var(--line); }
   .zone { position: absolute; border: 1px dashed rgba(255,255,255,0.35); border-radius: 10px; background: rgba(255,255,255,0.06);
@@ -120,6 +120,8 @@ const GRID = 8, MARGIN = 16, GAP = 14;
 let S = {w: 1366, h: 768, top: 40, dock: [383, 700, 600, 68]};   // screen, top-bar reserve, dock box
 let items = [];          // {key, id|null, kind, x, y, w, h}
 let scale = 0.6, sel = null, dirty = false, keyN = 0;
+let edits = 0, sent = null;   // sent: what the last Save took along
+const changed = () => { dirty = true; edits++; };
 const screen = document.getElementById('screen');
 const post = m => { try { window.webkit.messageHandlers.app.postMessage(JSON.stringify(m)); } catch (e) {} };
 const toast = t => { const el = document.getElementById('toast'); el.textContent = t; el.classList.add('show');
@@ -250,7 +252,7 @@ function startDrag(e, it, n) {
   const end = settle => {
     el.removeEventListener('pointermove', move); ends.forEach(t => el.removeEventListener(t, up));
     drag = null; el.classList.remove('drag'); ghost.classList.remove('on');
-    if (it.x !== x0 || it.y !== y0) dirty = true;          // however the drag ended
+    if (it.x !== x0 || it.y !== y0) changed();         // however the drag ended
     if (moved) el.classList.add('drop');
     if (settle) glide(n, it.x * scale, it.y * scale, 240, 0);
   };
@@ -272,8 +274,14 @@ function arrange(how) {
   const order = ['clock', 'calendar', 'system', 'music', 'ai', 'localsend'];
   const list = [...items].sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
   if (how === 'grid') {
-    let col = [S.w - 302 - 24, S.w - 2 * 302 - 24 - GAP], ys = [S.top + 8, S.top + 8];
-    for (const it of list) { const c = ys[0] <= ys[1] ? 0 : 1; it.x = col[c]; it.y = ys[c]; ys[c] += it.h + GAP; clamp(it); }
+    const w = Math.max(302, ...list.map(i => i.w));
+    let x = S.w - w - 24, ys = [S.top + 8, S.top + 8];
+    for (const it of list) {
+      let c = ys[0] <= ys[1] ? 0 : 1;
+      // full: two more columns beside them, towards the middle
+      if (ys[c] > S.top + 8 && ys[c] + it.h > S.h - MARGIN) { x -= 2 * (w + GAP); ys = [S.top + 8, S.top + 8]; c = 0; }
+      it.x = x - c * (w + GAP); it.y = ys[c]; ys[c] += it.h + GAP; clamp(it);
+    }
   } else {
     const w = Math.max(302, ...list.map(i => i.w)), side = how === 'left' ? 1 : -1;
     let x = how === 'left' ? 24 : S.w - w - 24, y = S.top + 8;
@@ -283,20 +291,20 @@ function arrange(how) {
       it.x = x; it.y = y; y += it.h + GAP; clamp(it);
     }
   }
-  dirty = true; render({glide: true, order: list});
+  changed(); render({glide: true, order: list});
 }
 
 document.querySelectorAll('[data-add]').forEach(b => b.addEventListener('click', () => {
   const kind = b.dataset.add, [w, h] = DEFAULT_SIZE[kind], [x, y] = freeSpot(w, h);
   const it = {key: 'n' + (++keyN), id: null, kind, x, y, w, h}; clamp(it);
-  items.push(it); sel = it; dirty = true; render({born: it}); toast(NAMES[kind] + ' added');
+  items.push(it); sel = it; changed(); render({born: it}); toast(NAMES[kind] + ' added');
 }));
 document.querySelectorAll('[data-arrange]').forEach(b => b.addEventListener('click', () => arrange(b.dataset.arrange)));
 document.getElementById('remove').addEventListener('click', () => {
   if (!sel) return;
   const n = els.get(sel.key);
   if (drag && drag.n === n) drag.end(false);
-  items = items.filter(i => i !== sel); sel = null; dirty = true;
+  items = items.filter(i => i !== sel); sel = null; changed();
   if (n && !still()) {                                     // out of the list now, off the screen once faded
     els.delete(n.el.item.key); clearTimeout(n.t); n.el.classList.remove('born'); n.el.classList.add('leave', 'moving');
     setTimeout(() => n.el.remove(), 260);
@@ -306,19 +314,42 @@ document.getElementById('remove').addEventListener('click', () => {
 addEventListener('keydown', e => { if ((e.key === 'Delete' || e.key === 'Backspace') && sel) document.getElementById('remove').click(); });
 document.getElementById('save').addEventListener('click', () => {
   toast('Saving…');   // the widgets take a moment to answer; the click must not
+  sent = {edits, items: items.map(it => ({it, id: it.id, kind: it.kind, x: it.x, y: it.y}))};
   post({cmd: 'save', items: items.map(i => ({id: i.id, kind: i.kind, x: Math.round(i.x), y: Math.round(i.y)}))});
 });
 document.getElementById('close').addEventListener('click', () => post({cmd: dirty ? 'close-dirty' : 'close'}));
 screen.addEventListener('pointerdown', e => { if (e.target === screen) { sel = null; render(); } });
 
+// The answer to a Save, when something was changed meanwhile: the widgets take their new ids and sizes, and
+// what was moved, added or removed since stays as it is here.
+function merge(fresh) {
+  const far = (a, b) => Math.hypot(a.x - b.x, a.y - b.y), left = [...fresh];
+  const take = i => left.splice(left.indexOf(i), 1)[0];
+  const pairs = sent.items.filter(o => o.id !== null).map(o => [o, left.find(i => i.id === o.id)]);
+  pairs.forEach(([, i]) => i && take(i));
+  for (const o of sent.items.filter(o => o.id === null)) {   // it had no id yet: the nearest new one of its kind
+    const i = left.filter(i => i.kind === o.kind).sort((a, b) => far(a, o) - far(b, o))[0];
+    pairs.push([o, i && take(i)]);
+  }
+  for (const [o, i] of pairs) {
+    if (!i) continue;
+    const it = o.it, held = drag && drag.n.el.item === it;
+    it.id = i.id; it.w = i.w || it.w; it.h = i.h || it.h;
+    if (held) continue;
+    if (it.x === o.x && it.y === o.y) { it.x = i.x; it.y = i.y; } else clamp(it);
+  }
+}
+
 // called from Python
 let loaded = false;
 window.loadLayout = data => {
-  if (drag) drag.end(true);
+  const busy = sent && (drag || edits !== sent.edits);     // something was changed, or is being, since Save
+  if (drag && !busy) drag.end(true);
   S.w = data.screen[0]; S.h = data.screen[1];
   if (data.top) S.top = data.top;
   if (data.dock) S.dock = data.dock;
   if (data.wallpaper) screen.style.backgroundImage = `url("${data.wallpaper}")`;
+  if (busy) { merge(data.items); fit(true); return; }
   const old = items, taken = new Set();
   items = data.items.map(i => ({id: i.id, kind: i.kind, x: i.x, y: i.y,
                                 w: i.w || DEFAULT_SIZE[i.kind][0], h: i.h || DEFAULT_SIZE[i.kind][1]}));
@@ -332,7 +363,10 @@ window.loadLayout = data => {
   }
   sel = null; dirty = !!data.dirty; fit(loaded); loaded = true;   // the first layout is just there
 };
-window.saved = msg => { dirty = false; toast(msg || 'Saved'); };
+window.saved = msg => {
+  dirty = !!sent && edits !== sent.edits;
+  toast(dirty ? 'Saved, but not what you changed since' : msg || 'Saved');
+};
 fit();
 post({cmd: 'ready'});
 </script>
