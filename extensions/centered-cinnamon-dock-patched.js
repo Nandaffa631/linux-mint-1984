@@ -975,6 +975,11 @@ function hasMaximizedOrFullscreenWindow(panel) {
         
         if (focusWindow.minimized) return false;
         
+        // liquid-glass patch: the focus can stay on a window of another workspace, or one that "show
+        // desktop" put away; it does not cover the dock then
+        if (!focusWindow.showing_on_its_workspace() ||
+            !focusWindow.located_on_workspace(global.workspace_manager.get_active_workspace())) return false;
+        
         let winMonitor = focusWindow.get_monitor();
         let monitorIndex = Main.layoutManager.monitors.indexOf(monitor);
         if (winMonitor !== monitorIndex) return false;
@@ -1137,59 +1142,7 @@ function initializePanels() {
         } catch(e) {}
     });
     
-    workspaceSignal = global.screen.connect('workspace-switched', function() {
-        if (isInEditMode) return;
-        
-        Main.panelManager.panels.forEach(panel => {
-            if (!shouldApplyToPanel(panel)) return;
-            if (!panel || !panel.actor) return;
-            
-            let state = panelStates[panel.panelId];
-            if (!state) return;
-            
-            try {
-                Tweener.removeTweens(panel.actor);
-                if (state.indicator) {
-                    Tweener.removeTweens(state.indicator);
-                    destroyIndicator(panel);
-                }
-                if (state.hideDelayTimeout) {
-                    Mainloop.source_remove(state.hideDelayTimeout);
-                    state.hideDelayTimeout = null;
-                }
-                if (state.animationTimer) {
-                    Mainloop.source_remove(state.animationTimer);
-                    state.animationTimer = null;
-                }
-                
-                state.isHidden = false;
-                state.isHiding = false;
-                state.isShowing = false;
-                panel.actor.opacity = 0;
-                panel.actor.show();
-                
-                checkAndApplyStyle(panel, true);
-            } catch(e) {}
-        });
-        
-        Mainloop.timeout_add(100, function() {
-            Main.panelManager.panels.forEach(panel => {
-                if (!shouldApplyToPanel(panel) || !panel || !panel.actor) return;
-                let autoHide = getPanelSetting(panel, "autoHide");
-                let hideOnFullscreen = getPanelSetting(panel, "hideOnFullscreen");
-                if (autoHide || hideOnFullscreen) {
-                    if (hideOnFullscreen) {
-                        if (hasMaximizedOrFullscreenWindow(panel)) {
-                            hidePanel(panel);
-                        }
-                    } else {
-                        hidePanel(panel);
-                    }
-                }
-            });
-            return false;
-        });
-    });
+    workspaceSignal = global.screen.connect('workspace-switched', lgWorkspaceSwitched);
 
     windowCreatedSignal = global.display.connect('window-created', function(display, win) {
         if (isInEditMode) return;
@@ -1863,7 +1816,9 @@ function isMouseInTriggerZone(panel, x, y) {
         }
         
         if (state.location === "bottom") {
-            return y >= monitor.y + monitor.height - hoverPixels && 
+            // liquid-glass patch: while the dock is up, the float under it belongs to it
+            let reach = state.isHidden ? hoverPixels : Math.max(hoverPixels, -getPanelSetting(panel, "heightOffset") || 0);
+            return y >= monitor.y + monitor.height - reach &&
                    y <= monitor.y + monitor.height;
         } else if (state.location === "top") {
             return y >= monitor.y && 
@@ -2101,7 +2056,9 @@ function lgWatchTick() {
                     }
                 }
                 
-                if (shouldShow && state.isHidden) {
+                // liquid-glass patch: a sinking dock turns round when the pointer comes back (not in a game,
+                // where a dock sinking past a resting pointer would come up again and again)
+                if (shouldShow && (state.isHidden || (state.isHiding && !liquidGlassGameGuard()))) {
                     if (state.hideDelayTimeout) {
                         Mainloop.source_remove(state.hideDelayTimeout);
                         state.hideDelayTimeout = null;
@@ -2328,9 +2285,9 @@ function destroyIndicator(panel) {
 
 // liquid-glass patch: show and hide run on Clutter's frame clock. The old 16 ms timers drifted
 // against the 60 Hz refresh and disagreed with the dock's own rise animation.
-function lgEase(actor, property, value, duration, done) {
+function lgEase(actor, property, value, duration, done, mode = Clutter.AnimationMode.EASE_OUT_CUBIC) {
     actor.remove_transition(property);
-    let params = {duration: duration, mode: Clutter.AnimationMode.EASE_OUT_CUBIC};
+    let params = {duration: duration, mode: mode};
     params[property] = value;
     if (done) params.onStopped = finished => { if (finished) done(); };
     actor.ease(params);
@@ -2366,6 +2323,7 @@ function showPanel(panel) {
         state.hideDelayTimeout = null;
     }
 
+    let below = state.isHidden;   // liquid-glass: false when it is called back half way down
     state.isHidden = false;
     state.isHiding = false;
     state.isShowing = true;
@@ -2377,8 +2335,8 @@ function showPanel(panel) {
     panel.actor.raise_top();
 
     resetAllAppletZoom(panel);
-    checkAndApplyStyle(panel);
-    liquidGlassPop(panel, true);
+    checkAndApplyStyle(panel, false, !below);   // from half way: do not make the window list rebuild icons in view
+    liquidGlassPop(panel, true, below);
     lgIndicator(panel, state, true);
     lgEase(panel.actor, 'opacity', 255, getPanelSetting(panel, "animationTime"),
            () => { state.isShowing = false; });
@@ -2393,13 +2351,13 @@ function hidePanel(panel) {
     if (state.isHidden || state.isHiding) return;
     if (hasActiveMenus(panel)) return;
 
-    function hideTooltips(actor) {
+    // liquid-glass: tooltips are children of uiGroup. Walking every actor of the stage for them, with a
+    // toString() on each, cost a frame right when the dock starts to sink.
+    Main.uiGroup.get_children().forEach(actor => {
         try {
-            if (actor.toString().includes('StLabel "Tooltip"') && actor.visible) actor.hide();
-            if (actor.get_children) actor.get_children().forEach(child => hideTooltips(child));
+            if (actor.name === 'Tooltip' && actor.visible) actor.hide();
         } catch(e) {}
-    }
-    hideTooltips(global.stage);
+    });
     resetAllAppletZoom(panel);
 
     state.isHiding = true;
@@ -2422,7 +2380,7 @@ function hidePanel(panel) {
         state.isHidden = true;
         panel.actor.set_scale(0.0, 0.0);
         lgSyncStrip(panel, state);
-    });
+    }, Clutter.AnimationMode.EASE_IN_CUBIC);   // the glass stays visible while it sinks
 }
 
 // ---- liquid-glass patch: watching the pointer only when something depends on it ----
@@ -2459,6 +2417,34 @@ function lgDestroyStrips() {
         state.lgStrip.destroy();
         state.lgStrip = null;
     }
+}
+
+// Another workspace: the dock goes or comes back by what is there now. It used to be made transparent at
+// every switch, and stayed invisible unless a maximised window hid and revealed it again.
+function lgWorkspaceSwitched() {
+    if (isInEditMode) return;
+    let eachDock = todo => Main.panelManager.panels.forEach(panel => {
+        if (!panel || !panel.actor || !shouldApplyToPanel(panel)) return;
+        let state = panelStates[panel.panelId];
+        if (!state || !state.isEnabled) return;
+        try { todo(panel, state); } catch (e) { global.logError('liquid-glass dock, workspace: ' + e); }
+    });
+    eachDock((panel, state) => {
+        if (state.hideDelayTimeout) {
+            Mainloop.source_remove(state.hideDelayTimeout);
+            state.hideDelayTimeout = null;
+        }
+        checkAndApplyStyle(panel, true);
+    });
+    // the focus moves to the new workspace a moment later
+    Mainloop.timeout_add(100, function() {
+        eachDock((panel, state) => {
+            let cover = getPanelSetting(panel, "hideOnFullscreen");
+            if (cover ? hasMaximizedOrFullscreenWindow(panel) : getPanelSetting(panel, "autoHide")) hidePanel(panel);
+            else if (state.isHidden || state.isHiding) showPanel(panel);
+        });
+        return false;
+    });
 }
 
 function lgWake() {
@@ -2874,7 +2860,7 @@ function liquidGlassGameGuard() {
 }
 
 // Pop-up: the icons rise from below with a small overshoot while the dock fades in, and sink when it hides.
-function liquidGlassPop(panel, showing) {
+function liquidGlassPop(panel, showing, below) {
     // liquid-glass patch: the whole dock (glass pill + icons) rises from below the screen edge with a soft
     // spring when it appears and sinks when it hides. The real y is animated (not a transform) so Blur
     // Cinnamon's backdrop, which follows the panel's allocation, moves with it. The three places that
@@ -2889,17 +2875,17 @@ function liquidGlassPop(panel, showing) {
         let actor = panel.actor;
         actor.remove_transition('y');
         if (showing) {
-            if (actor.opacity < 128 || state.lgSunk) actor.y = targetY + rise;
-            state.lgRising = true; state.lgSunk = false;
+            if (below) actor.y = targetY + rise;      // else carry on from where it is
+            state.lgRising = true;
             actor.ease({
                 y: targetY, duration: animTime + 170, mode: Clutter.AnimationMode.EASE_OUT_BACK,
-                onStopped: () => { state.lgRising = false; if (!state.isHidden && actor.y !== targetY) actor.y = targetY; },
+                onStopped: finished => { state.lgRising = false; if (finished && !state.isHidden && actor.y !== targetY) actor.y = targetY; },
             });
         } else {
             state.lgRising = true;
             actor.ease({
                 y: targetY + rise, duration: animTime, mode: Clutter.AnimationMode.EASE_IN_QUAD,
-                onStopped: () => { state.lgRising = false; state.lgSunk = true; },
+                onStopped: () => { state.lgRising = false; },
             });
         }
         [panel._leftBox, panel._centerBox, panel._rightBox].forEach(box => {
@@ -2908,7 +2894,7 @@ function liquidGlassPop(panel, showing) {
             box.translation_y = 0;
             box.set_pivot_point(0.5, 1.0);
             if (showing) {
-                box.set_scale(0.85, 0.85);
+                if (below) box.set_scale(0.85, 0.85);
                 box.ease({scale_x: 1.0, scale_y: 1.0, duration: animTime + 170, mode: Clutter.AnimationMode.EASE_OUT_BACK});
             } else {
                 box.ease({scale_x: 0.9, scale_y: 0.9, duration: animTime, mode: Clutter.AnimationMode.EASE_IN_QUAD});

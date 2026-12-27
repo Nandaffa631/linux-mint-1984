@@ -143,6 +143,33 @@ test('magnification: full under the pointer, smooth to 1 at the reach', () => {
     near(M.magnifyScale(-30, 100, 1.55), M.magnifyScale(30, 100, 1.55), 1e-12, 'symmetry');
 });
 
+test('the wave: the integral is that of the falloff', () => {
+    let sum = 0;
+    for (let d = 0.05; d < 150; d += 0.1) {
+        sum += M.falloff(d, 100) * 0.1;
+        near(M.falloffIntegral(d + 0.05, 100), sum, 1e-3, 'at ' + d);
+        near(M.falloffIntegral(-d, 100), -M.falloffIntegral(d, 100), 1e-12, 'odd');
+    }
+});
+
+test('the wave: the solved place is drawn where the pointer is', () => {
+    const w = 50, reach = 2.3 * w, first = 25, last = 625, gain = 0.55;
+    for (let seen = -40; seen <= 690; seen += 3) {
+        const p = M.solvePointer(seen, gain, first, last, w, reach);
+        near(p - gain * M.centreShift(p, first, last, w, reach), seen, 1, 'at ' + seen);
+        check(M.solvePointer(seen, 0, first, last, w, reach) === seen, 'no wave, no shift');
+    }
+    near(M.centreShift(325, first, last, w, reach), 0, 1e-9, 'the middle does not move');
+    // the icon the pointer is on in the drawn row is the biggest one
+    for (let seen = 5; seen < 640; seen += 1) {
+        const p = M.solvePointer(seen, gain, first, last, w, reach);
+        const scales = Array.from({length: 13}, (_, i) => 1 + gain * M.falloff(25 + i * w - p, reach));
+        const shifts = M.spreadShifts(scales, scales.map(() => w));
+        const under = scales.findIndex((s, i) => Math.abs(seen - (25 + i * w + shifts[i])) < s * w / 2 - 1);
+        if (under >= 0) check(scales[under] === Math.max(...scales), `at ${seen}: icon ${under} is not the biggest`);
+    }
+});
+
 test('scaled icons never overlap and the row stays centred', () => {
     const widths = [50, 50, 50, 50, 50], scales = [1, 1.2, 1.55, 1.2, 1];
     const shifts = M.spreadShifts(scales, widths);
@@ -270,6 +297,96 @@ test('leaving and coming back ripples again, and a closed surface stops listenin
     check(b.glass.resets === 1, 'not back to exactly zero');
     stop();
     check(b.handlers.size === 0, 'still connected');
+});
+
+// ---- window previews --------------------------------------------------------------------------
+function previewBench() {
+    const env = fakeClock();
+    let ms = 0;
+    class PopupMenu {
+        open() { this.isOpen = true; this.actor.shown = true; }
+        close() { this.isOpen = false; this.actor.shown = false; }
+        _calculatePosition() { return [100, 400]; }
+        setMaxHeight() {}
+    }
+    class Item { setActive() {} activate() {} }
+    class Section {}
+    const PM = { PopupMenu, PopupBaseMenuItem: Item, PopupMenuSection: Section };
+    const source = imports.byteArray.toString(GLib.file_get_contents(ROOT + '/extensions/mac-dock-fx@liquid-glass/menus.js')[1]);
+    const Main = { wm: { desktop_effects_menus: true }, layoutManager: {} };
+    const { Menus } = new Function('imports', 'require', 'global', source + '; return { Menus };')(
+        { gi: { Clutter: {}, Meta: {}, St: {}, GLib: { get_monotonic_time: () => ms * 1000 } },
+          ui: { main: Main, popupMenu: PM }, mainloop: {} },
+        () => imports.spring, globalThis.global);
+    const menus = new Menus(env.ticker, { hover: () => () => {}, kick: () => {} }, { topBar: null, dockTop: () => null });
+    menus.enable();
+    class AppThumbnailHoverMenu extends PopupMenu {}
+    const actor = () => {
+        const a = { opacity: 255, scale: 1, pivot: null, handlers: new Map(), n: 0 };
+        Object.assign(a, {
+            set_scale: s => { a.scale = s; }, set_pivot_point: (x, y) => { a.pivot = [x, y]; },
+            get_size: () => [200, 150], remove_transition: () => {},
+            connect: (_, f) => { a.handlers.set(++a.n, f); return a.n; },
+            disconnect: id => { check(a.handlers.delete(id), 'unknown id'); },
+            destroy: () => { for (const f of [...a.handlers.values()]) f(); },
+        });
+        return a;
+    };
+    const make = (Class = AppThumbnailHoverMenu) => Object.assign(new Class(), {
+        actor: actor(), animating: false, isOpen: false,
+        sourceActor: { get_transformed_position: () => [130, 700], get_transformed_size: () => [50, 50] },
+    });
+    const run = seconds => { for (let i = 0; i < Math.round(seconds * 60); i++) { ms += 1000 / 60; env.tick(); } };
+    return { env, menus, make, run, Main, wait: t => { ms += t; }, PopupMenu };
+}
+const plain = m => m.actor.opacity === 255 && m.actor.scale === 1;
+
+test('the first preview fades and grows out of its icon in 140 ms', () => {
+    const b = previewBench(), a = b.make();
+    a.open();
+    check(a.actor.opacity === 0 && a.actor.scale === 0.96, 'starts hidden and small');
+    near(a.actor.pivot[0], (155 - 100) / 200, 1e-9, 'pivot over the icon');
+    check(a.actor.pivot[1] === 1, 'from below');
+    b.run(0.07);
+    check(a.actor.opacity > 0 && a.actor.opacity < 255 && a.actor.scale > 0.96 && a.actor.scale < 1, 'on the way');
+    b.run(0.1);
+    check(plain(a) && !b.env.running && a.actor.handlers.size === 0, 'not at rest');
+    b.menus.disable();
+});
+
+test('from one preview straight to the next is instant', () => {
+    const b = previewBench(), a = b.make(), c = b.make(), d = b.make();
+    a.open(); b.run(0.3);
+    c.open();                       // the neighbour, before the first one is gone
+    check(plain(c) && !b.env.running, 'beside an open one');
+    a.close(); c.close(); b.wait(100);
+    d.open();
+    check(plain(d), '100 ms after the last one closed');
+    d.close(); b.wait(200);
+    a.open();
+    check(a.actor.opacity === 0, 'after a pause it animates again');
+    b.menus.disable();
+    check(plain(a) && !b.env.running, 'disable leaves it half way');
+});
+
+test('a preview closed or destroyed half way is left whole, other menus are not touched', () => {
+    const b = previewBench(), a = b.make();
+    a.open(); b.run(0.05); a.close();
+    check(plain(a) && !b.env.running && a.actor.handlers.size === 0, 'closed half way');
+    b.wait(500);
+    const c = b.make();
+    c.open(); b.run(0.05); c.actor.destroy();
+    check(!b.env.running, 'still ticking after destroy');
+    const other = b.make(class OtherMenu extends b.PopupMenu {});
+    b.wait(500);
+    other.open();
+    check(plain(other) && !b.env.running, 'another menu animates');
+    b.Main.wm.desktop_effects_menus = false;
+    b.wait(500);
+    const d = b.make();
+    d.open();
+    check(plain(d) && !b.env.running, 'animations switched off');
+    b.menus.disable();
 });
 
 print(`${count - failed}/${count} passed`);

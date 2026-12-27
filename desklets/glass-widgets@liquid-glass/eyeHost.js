@@ -145,6 +145,15 @@ function watchIdle(fn) {
 
 // ---- the eye on an actor ------------------------------------------------------------------------
 
+// Drawing an eye that lies on glass can make glass beside it blur again. While the pointer is far away such
+// a `calm` eye turns by fractions of a pixel per frame, so every second frame is enough: counted in frames,
+// because by the clock a late frame would allow the next one, and keep them all late. Lids and moods are
+// drawn at once, and so is the last step of a movement.
+var FAR = 160;
+function drawDue({ calm, distance, moving, sameLids, skipped }) {
+    return !calm || distance < FAR || !moving || !sameLids || skipped >= 1;
+}
+
 // opts: E (the glassEye module), area (St.DrawingArea), brain (EyeBrain options), pop (Pop options or
 // nothing), sense() -> { hovered, menuOpen, gaming, busy }, shown() -> can it be seen right now.
 var Eye = class {
@@ -154,10 +163,11 @@ var Eye = class {
         this.area = opts.area;
         this.sense = opts.sense;
         this.shown = opts.shown;
+        this.calm = !!opts.calm;
         this.brain = new this.E.EyeBrain(opts.brain);
         this.pop = opts.pop ? new Pop(this.brain, opts.pop) : null;
         this.squash = new this.E.Spring(320, 22, 1, 0.001);
-        this.drawn = ''; this.colour = null; this.t = seconds();
+        this.drawn = ''; this.lids = ''; this.skipped = 0; this.colour = null; this.t = seconds();
         this.locked = false; this.errors = 0;
 
         this.timeline = new Clutter.Timeline({ duration: 1000 });
@@ -229,9 +239,16 @@ var Eye = class {
                                               gaming: false, busy: false }, this.sense()));
             let squashing = this.squash.step(Math.min(1 / 30, t - this.t));
             this.t = t;
-            let key = this.brain.key() + ',' + Math.round(this.squash.x * 200);
-            if (key !== this.drawn) { this.drawn = key; this.area.queue_repaint(); }
-            return { moving: r.moving || squashing, wake: r.wake };
+            let key = this.brain.key() + ',' + Math.round(this.squash.x * 200), moving = r.moving || squashing;
+            let lids = key.split(',').slice(3).join();              // all but where it looks and the pupil
+            if (key !== this.drawn && drawDue({ calm: this.calm, distance: Math.hypot(dx, dy), moving,
+                                                sameLids: lids === this.lids, skipped: this.skipped })) {
+                this.drawn = key; this.lids = lids; this.skipped = 0;
+                this.area.queue_repaint();
+            } else {
+                this.skipped++;
+            }
+            return { moving, wake: r.wake };
         } catch (e) {
             this.complain(e);
             return { moving: false, wake: 5 };

@@ -31,6 +31,8 @@ extension.js
   - The main menu's side pane is no longer filled with the accent tint.
   - An undecorated window whose inclusion-list entry has "own_corners" keeps that
     entry's corner radius instead of the Rounded Corners one.
+  - Glass only keeps its clone of the desklets while one reaches into the rectangle it shows, so a widget
+    that moves no longer makes the glass of the dock blur again.
 refraction.js
   - follow_rect(): move the glass without the resize stabiliser.
   - set_sway() / reset_sway() for the sway uniforms, set_legible() for the legibility knee.
@@ -40,6 +42,6 @@ refraction.glsl
   - With sway and legible at zero the output is identical to the original shader
     (tests/glass-shader-check.py).
 utils.js
-  - The delayed garbage collection waits while the Liquid Glass springs run.
+  - The delayed garbage collection (also Rounded Corners') counts what is pinned and waits until nobody looks.
 follow.js
   - New file.

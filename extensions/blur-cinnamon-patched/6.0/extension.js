@@ -1193,6 +1193,21 @@ function getCubeNotifier() {
 // This will create and delete window clones as needed based on whether or not there is any overlap between a window and the
 // blurred background clip regions. Also tracks windows as they appear, disappear or move and makes the appropriate changes
 // to the window clones.
+// Is any of the actors behind this glass, or close enough to tint its edge? The blur samples much further
+// out than that (its margin is some 60 px), but what lies there only adds a faint, still shade.
+const DESKLET_REACH = 12;
+function anyReachesInto(background, actors) {
+   let viewport = background._blurCinnamonViewport;
+   let rect = viewport && viewport._blurCinnamonVisibleRect;
+   if (!rect && background.has_clip)
+      rect = background.get_clip();
+   if (!rect)
+      return actors.length > 0;
+   let [x, y, w, h] = rect, r = DESKLET_REACH;
+   return w > 0 && h > 0 &&
+      actors.some( (a) => a.x < x + w + r && a.x + a.width > x - r && a.y < y + h + r && a.y + a.height > y - r );
+}
+
 class CloneManager {
 
    constructor() {
@@ -1205,6 +1220,51 @@ class CloneManager {
       this._signalManager.connect(global.display, "notify::focus-window", () => this._onFocusChanged() );
       this._signalManager.connect(global, 'scale-changed', () => this._uiScaleChanged());
       this._setupWindowListeners();
+      this._deskletsUp = false;
+      this._deskletCheckId = 0;
+      this._signalManager.connect(global.desklet_container, "actor-added", (container, actor) => this._watchDesklet(actor));
+      this._signalManager.connect(global.desklet_container, "actor-removed", (container, actor) => {
+         this._signalManager.disconnect("notify::allocation", actor);
+         this._signalManager.disconnect("notify::visible", actor);
+         this._queueDeskletCheck();
+      });
+      global.desklet_container.get_children().forEach( (actor) => this._watchDesklet(actor) );
+   }
+
+   // liquid-glass patch: a clone passes every redraw of its source on. With all desklets cloned into every
+   // glass, one moving widget (an eye that follows the pointer) made the dock and the bar blur again on every
+   // frame, with no widget near them. The clone now only shows where a desklet reaches into the glass.
+   _watchDesklet(actor) {
+      if (!actor._delegate)          // the desklets' own glass lives in the same container
+         return;
+      this._signalManager.connect(actor, "notify::allocation", () => this._queueDeskletCheck());
+      this._signalManager.connect(actor, "notify::visible", () => this._queueDeskletCheck());
+      this._queueDeskletCheck();
+   }
+
+   glassMoved() { this._queueDeskletCheck(); }
+
+   // Not at once: this can run inside a relayout, where actors must not be shown or hidden
+   _queueDeskletCheck() {
+      if (this._deskletCheckId)
+         return;
+      this._deskletCheckId = Meta.later_add(Meta.LaterType.BEFORE_REDRAW, () => {
+         this._deskletCheckId = 0;
+         this._checkDesklets();
+         return false;
+      });
+   }
+
+   _checkDesklets() {
+      let desklets = global.desklet_container.get_children().filter( (a) => a._delegate && a.visible );
+      this._backgrounds.forEach( (background) => {
+         let clone = background._blurCinnamonDeskletClone;
+         if (!clone)
+            return;
+         let near = !this._deskletsUp && anyReachesInto(background, desklets);
+         if (clone.visible !== near)
+            clone.visible = near;
+      });
    }
 
    _uiScaleChanged() {
@@ -1222,6 +1282,7 @@ class CloneManager {
       debugMsg( "Clip Changed" );
       let idx = this._backgrounds.indexOf(background);
       if (idx!==-1) {
+         this._queueDeskletCheck();
          cloneWindowsForBackground(background, background._blurCinnamonDesktopOnly);
       }
    }
@@ -1256,6 +1317,7 @@ class CloneManager {
          let deskletClone = new Clutter.Clone({source : Main.deskletContainer.actor});
          background._blurCinnamonGroup.insert_child_below(deskletClone, background._blurCinnamonDimmer);
          background._blurCinnamonDeskletClone = deskletClone;
+         this._queueDeskletCheck();
       }
       if (owner instanceof Meta.Window) {
          background._blurCinnamonMetaWindowOwner = owner;
@@ -1317,23 +1379,17 @@ class CloneManager {
       debugMsg( "Raising desklet background" );
       // Hide the desklet container from all backgrounds to avoid an endless loop while painting
       // The desklets are not under any backgrounds anymore since it's been raised to the top
-      this._backgrounds.forEach( (background) => {
-         if (background._blurCinnamonDeskletClone) {
-            background._blurCinnamonDeskletClone.hide();
-         }
-      });
+      this._deskletsUp = true;
+      this._checkDesklets();
       background._blurCinnamonDesktopOnly = false;
       cloneWindowsForBackgroundNow(background, false);
    }
 
    lowerDeskletBackground(background) {
       debugMsg( "Lowering desklet background" );
-      // Show the desklet containter for all backgrounds since the desklets are now lowered again
-      this._backgrounds.forEach( (background) => {
-         if (background._blurCinnamonDeskletClone) {
-            background._blurCinnamonDeskletClone.show();
-         }
-      });
+      // Show the desklet container again in the backgrounds a desklet reaches into
+      this._deskletsUp = false;
+      this._checkDesklets();
       background._blurCinnamonDesktopOnly = true;
       // We need to immediately remove clones of window for the desklet background to avoid SOF during painting
       cloneWindowsForBackgroundNow(background, background._blurCinnamonDesktopOnly);
@@ -1546,6 +1602,9 @@ class CloneManager {
 
    destroy() {
       this._signalManager.disconnectAllSignals();
+      if (this._deskletCheckId)
+         Meta.later_remove(this._deskletCheckId);
+      this._deskletCheckId = 0;
       stopArtifactMitigationGuard();
       for (const background of [...this._backgrounds])
           this.removeBackground(background);
@@ -2548,7 +2607,11 @@ class BlurBase {
          background.set_opacity(opacity);
          return;
       }
+      const before = viewport._blurCinnamonVisibleRect;
       viewport._blurCinnamonVisibleRect = [shown.x, shown.y, shown.width, shown.height];
+      // the sampled rectangle below moves in steps, but a desklet can come behind the glass in between
+      if (cloneManager && !(before && viewport._blurCinnamonVisibleRect.every( (v, i) => v === before[i] )))
+         cloneManager.glassMoved();
       const [ex, ey, ew, eh] = getExpandedRect(shown.x + (shown.width - restWidth) / 2,
          shown.y + (shown.height - restHeight) / 2, restWidth, restHeight, getViewportMargin(viewport));
       const key = `${ex},${ey},${ew},${eh}`;

@@ -29,6 +29,7 @@ const EDITOR = GLib.get_home_dir() + '/.local/bin/glass-widgets-editor';
 const LS_HELPER = GLib.get_home_dir() + '/.local/bin/glass-localsend-drop';
 const MINITRUE = GLib.get_home_dir() + '/.local/bin/ministry-of-truth';
 const BAR_AIR = 12;          // px between the top bar's reserved strip and the highest card
+const BAR_GLIDE = 0.08;      // share of the track a bar must move to glide: less is noise between readings
 const LS_RECTS = GLib.get_user_cache_dir() + '/glass-widgets/localsend.json';
 // minitrue writes {pid, busy} here while an answer is streaming.
 const MT_STATE = GLib.get_user_cache_dir() + '/ministry-of-truth/state.json';
@@ -69,6 +70,7 @@ class GlassWidgets extends Desklet.Desklet {
         this.built = 0;             // replies for an earlier build are dropped
         this.musicRound = 0;        // and so are replies to an earlier look at the players
         this.seen = null;            // unknown until the first look
+        this.iface = new Gio.Settings({schema_id: 'org.cinnamon.desktop.interface'});
         this.settings = new Settings.DeskletSettings(this, metadata.uuid, deskletId);
         this.settings.bind('kind', 'kind', () => this.build());
         // positions are edited in the Widgets app, not by dragging on the desktop
@@ -131,6 +133,7 @@ class GlassWidgets extends Desklet.Desklet {
     }
 
     clear() {
+        this.glides.finish();       // before the actors they move are destroyed
         this.built++;
         for (let undo of this.cleanups.reverse()) { try { undo(); } catch (e) { global.logError('glass-widgets: ' + e); } }
         this.cleanups = [];
@@ -143,6 +146,7 @@ class GlassWidgets extends Desklet.Desklet {
         if (seen === null) return;          // the allocation brings another look
         let changed = seen !== this.seen;
         this.seen = seen;
+        if (!seen) this.glides.finish();
         if (this.eye) this.eye.look();
         if (changed && this.onSeen) this.onSeen(seen);
     }
@@ -153,6 +157,7 @@ class GlassWidgets extends Desklet.Desklet {
         this.clear();
         this.writeRect(null);
         this.motion.stop();
+        this.glides.finish();
         this.timeline.disconnect(this.frameId);
         if (this.desk) { this.desk.undo(); this.desk = null; }
         this.unlock();
@@ -180,11 +185,20 @@ class GlassWidgets extends Desklet.Desklet {
     setupMotion() {
         this.timeline = new Clutter.Timeline({ duration: 1000 });
         this.timeline.set_repeat_count(-1);
-        this.frameId = this.timeline.connect('new-frame', () => this.motion.frame());
+        // one clock for the pointer motion and the gliding values: it runs while either of them does
+        this.frameId = this.timeline.connect('new-frame', () => {
+            if (this.motion.running) this.motion.frame();
+            this.glides.frame();
+        });
+        let frames = () => {
+            if (this.motion.running || this.glides.running) this.timeline.start();
+            else this.timeline.stop();
+        };
+        this.glides = new Cards.Glides({frames, now: () => GLib.get_monotonic_time() / 1e6});
         // the whole desklet actor moves, not the card inside it: the glass behind a card follows the actor
         this.actor.set_pivot_point(0.5, 0.5);
         this.motion = new Cards.Motion(E.Spring, {
-            frames: on => { if (on) this.timeline.start(); else this.timeline.stop(); },
+            frames,
             apply: (scale, shift) => {
                 this.actor.set_scale(scale, scale);
                 this.actor.translation_x = shift;
@@ -232,8 +246,19 @@ class GlassWidgets extends Desklet.Desklet {
     // A clickable card body or control. A button holds the pointer itself, so it says when it lets go.
     button(params) {
         let b = new St.Button(Object.assign({reactive: true, track_hover: true}, params));
-        b.connect('notify::pressed', () => { if (!b.pressed) this.motion.press(false); });
+        this.onPressed(b, down => { if (!down) this.motion.press(false); });
         return b;
+    }
+
+    // fn(true) when a button goes down, fn(false) when it comes up. St never announces its `pressed`
+    // property, but the :active style comes and goes with it.
+    onPressed(button, fn) {
+        let down = false;
+        button.connect('notify::pseudo-class', () => {
+            if (button.has_style_pseudo_class('active') === down) return;
+            down = !down;
+            fn(down);
+        });
     }
 
     label(text, cls, parent) {
@@ -242,6 +267,17 @@ class GlassWidgets extends Desklet.Desklet {
         if (/title|date|month/.test(cls)) l.style = 'letter-spacing: 0px;';
         if (parent) parent.add_child(l);
         return l;
+    }
+
+    // A change on a card may glide, but only where someone sees it: each frame makes the glass blur again.
+    glide(key, ms, apply) {
+        if (this.seen === true && this.iface.get_boolean('enable-animations')) return this.glides.go(key, ms, apply);
+        this.glides.drop(key);
+        apply(1);
+    }
+
+    fadeIn(actor, ms) {
+        this.glide(actor, ms, p => { actor.opacity = Math.round(255 * p); });
     }
 
     // ---- Ministry of Truth ----
@@ -271,13 +307,13 @@ class GlassWidgets extends Desklet.Desklet {
 
         this.busy = false;
         this.eye = new Host.Eye({
-            E, area, brain: {lashes: true, blinkChance: 0.69}, pop: {},
+            E, area, brain: {lashes: true, blinkChance: 0.69}, pop: {}, calm: true,
             sense: () => ({hovered: btn.hover, busy: this.busy}),
             shown: () => this.seen !== false,
         });
         this.own(() => { this.eye.destroy(); this.eye = null; });
         btn.connect('notify::hover', () => this.eye && this.eye.poke());
-        btn.connect('notify::pressed', () => { if (btn.pressed && this.eye) this.eye.press(); });
+        this.onPressed(btn, down => { if (down && this.eye) this.eye.press(); });
         btn.connect('clicked', () => {
             // a short pink pop answers the click; the app then holds the same face while it streams
             if (this.eye) this.eye.click();
@@ -439,13 +475,24 @@ class GlassWidgets extends Desklet.Desklet {
         track.add_child(fill);
         line.add_child(track);
         parent.add_child(line);
-        return {value, fill, track};
+        fill.set_pivot_point(0, 0.5);
+        return {value, fill, track, px: 0};
     }
 
     setBar(b, fraction, text) {
         put(b.value, 'text', text);
         let w = b.track.width || 230;
-        put(b.fill, 'width', Math.max(4, Math.round(w * Math.max(0, Math.min(1, fraction)))));
+        let px = Math.max(4, Math.round(w * Math.max(0, Math.min(1, fraction))));
+        if (px === b.px) return;
+        let from = b.px * b.fill.scale_x;           // where it looks to be now, also halfway through a glide
+        let small = Math.abs(px - b.px) < w * BAR_GLIDE;    // not worth blurring the glass anew for each frame
+        b.px = px;
+        b.fill.width = px;
+        // the new width is laid out once and the glide is a scale from the old one
+        let apply = p => { b.fill.scale_x = (from + (px - from) * p) / px; };
+        if (from && !small) return this.glide(b.fill, 200, apply);
+        this.glides.drop(b.fill);                   // an older glide would go on scaling for the old width
+        b.fill.scale_x = 1;
     }
 
     buildSystem(box) {
@@ -603,12 +650,17 @@ class GlassWidgets extends Desklet.Desklet {
         this.player = t ? t.name : null;
         put(this.title, 'text', t && t.title ? t.title : 'Nothing playing');
         put(this.artist, 'text', t ? t.artist : '');
-        put(this.playBtn.child, 'icon_name', t && t.status === 'Playing' ? 'media-playback-pause-symbolic' : 'media-playback-start-symbolic');
+        let icon = t && t.status === 'Playing' ? 'media-playback-pause-symbolic' : 'media-playback-start-symbolic';
+        if (this.playBtn.child.icon_name !== icon) {
+            this.playBtn.child.icon_name = icon;
+            this.fadeIn(this.playBtn.child, 160);
+        }
         let art = t && t.art && t.art.startsWith('file://') ? t.art.replace(/"/g, '') : '';
         if (art === this.artUrl) return;
         this.artUrl = art;
         this.art.style = art ? 'background-image: url("' + art + '"); background-size: cover;' : null;
         this.art.child.visible = !art;
+        this.fadeIn(this.art, 240);
     }
 }
 

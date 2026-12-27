@@ -7,7 +7,7 @@
      screen, then Save. Talks to glass-widgets-editor (Python) through window.webkit.messageHandlers.app;
      the Python side calls window.loadLayout({...}) with the screen size, wallpaper and current widgets. -->
 <style>
-  :root { --bg: #16161a; --panel: rgba(255,255,255,0.06); --line: rgba(255,255,255,0.14); --text: #f5f5f7; --dim: rgba(245,245,247,0.6); --accent: #0a84ff; }
+  :root { --bg: #16161a; --panel: rgba(255,255,255,0.06); --line: rgba(255,255,255,0.14); --text: #f5f5f7; --dim: rgba(245,245,247,0.6); --accent: #0a84ff; --ease: cubic-bezier(0.22, 1, 0.36, 1); --leave: cubic-bezier(0.4, 0, 1, 1); }
   @media (prefers-color-scheme: light) {
     :root { --bg: #f2f2f5; --panel: rgba(0,0,0,0.04); --line: rgba(0,0,0,0.12); --text: #1d1d1f; --dim: rgba(29,29,31,0.6); }
   }
@@ -25,14 +25,19 @@
   .side-foot { flex: none; display: flex; flex-direction: column; gap: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
   .side h2 { margin: 2px 0 6px; font: 700 20px 'Inter Display', 'Inter', sans-serif; }
   .side h3 { margin: 12px 0 2px; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--dim); }
-  button { font: 600 13px 'Inter', sans-serif; color: var(--text); background: var(--panel); border: 1px solid var(--line);
-           border-radius: 10px; padding: 8px 12px; text-align: left; cursor: pointer; transition: background 0.15s, transform 0.1s; }
-  button:hover { background: rgba(127,127,127,0.18); }
-  button:active { transform: scale(0.97); }
+  /* The press shows on pointer down. The hover tint is a layer of its own, so only opacity moves. */
+  button { position: relative; z-index: 0; font: 600 13px 'Inter', sans-serif; color: var(--text); background: var(--panel);
+           border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; text-align: left; cursor: pointer;
+           transition: transform 120ms var(--ease), opacity 120ms ease; }
+  button::after { content: ''; position: absolute; inset: -1px; z-index: -1; border-radius: inherit; pointer-events: none;
+                  background: rgba(127,127,127,0.18); opacity: 0; transition: opacity 60ms ease; }
+  button:hover::after { opacity: 1; transition-duration: 80ms; }
+  button:active { transform: scale(0.97); transition-duration: 60ms; }
   button.primary { background: var(--accent); border-color: transparent; color: #fff; text-align: center; }
-  button.primary:hover { background: #2a94ff; }
-  button.danger { color: #ff453a; }
-  button:disabled { opacity: 0.4; cursor: default; }
+  button.primary::after { background: #2a94ff; }
+  button.danger { color: #ff453a; transition: transform 120ms var(--ease), opacity 160ms var(--ease); }
+  button:disabled { opacity: 0.4; cursor: default; transition-duration: 120ms; }
+  button:disabled::after { display: none; }
   .grow { flex: 1; }
   .note { font-size: 12px; color: var(--dim); line-height: 1.45; }
   .stage-wrap { flex: 1; display: flex; align-items: center; justify-content: center; padding: 22px; box-sizing: border-box; }
@@ -40,19 +45,42 @@
             box-shadow: 0 20px 60px rgba(0,0,0,0.45), 0 0 0 1px var(--line); }
   .zone { position: absolute; border: 1px dashed rgba(255,255,255,0.35); border-radius: 10px; background: rgba(255,255,255,0.06);
           color: rgba(255,255,255,0.6); font-size: 10px; display: flex; align-items: center; justify-content: center; pointer-events: none; }
-  .w { position: absolute; box-sizing: border-box; border-radius: 14px; cursor: grab; color: #fff; overflow: hidden;
-       background: rgba(30,30,36,0.45); border: 1px solid rgba(255,255,255,0.35);
-       -webkit-backdrop-filter: blur(10px) saturate(160%); backdrop-filter: blur(10px) saturate(160%);
-       box-shadow: 0 6px 18px rgba(0,0,0,0.35); padding: 7px 9px; font-size: 10px; transition: box-shadow 0.15s, transform 0.12s; }
-  .w.sel { box-shadow: 0 0 0 1.5px rgba(255,255,255,0.75), 0 10px 26px rgba(0,0,0,0.45); }
-  .w.drag, .w.sel.drag { cursor: grabbing; transform: scale(1.03); box-shadow: 0 16px 34px rgba(0,0,0,0.5); }   /* no outline while dragging */
+  /* .w travels (translate only), .card grows, lifts and fades, .face is the glass. The ring and the lifted
+     shadow are layers that fade, so a box-shadow is never animated. */
+  .w { position: absolute; cursor: grab; color: #fff; font-size: 10px; }
+  .card { position: absolute; inset: 0; transition: transform 240ms var(--ease), opacity 160ms var(--ease); }
+  .face { position: absolute; inset: 0; box-sizing: border-box; border-radius: 14px; overflow: hidden; padding: 7px 9px;
+          background: rgba(30,30,36,0.45); border: 1px solid rgba(255,255,255,0.35); box-shadow: 0 6px 18px rgba(0,0,0,0.35);
+          -webkit-backdrop-filter: blur(10px) saturate(160%); backdrop-filter: blur(10px) saturate(160%); }
+  .card::before, .card::after { content: ''; position: absolute; inset: 0; border-radius: 14px; pointer-events: none;
+                                opacity: 0; transition: opacity 120ms ease; }
+  .card::before { box-shadow: 0 16px 34px rgba(0,0,0,0.5); }
+  .card::after { box-shadow: 0 0 0 1.5px rgba(255,255,255,0.75), 0 10px 26px rgba(0,0,0,0.45); }
+  .w.sel .card::after { opacity: 1; transition: opacity 160ms var(--ease); }
+  .w.drag { z-index: 2; cursor: grabbing; }
+  .w.drag .card { transform: scale(1.03); transition-duration: 80ms; }
+  .w.drag .card::before { opacity: 1; transition-duration: 80ms; }
+  .w.drag .card::after { opacity: 0; }   /* no outline while dragging */
+  .w.born .card { transition: transform 240ms cubic-bezier(0.34, 1.56, 0.64, 1), opacity 160ms var(--ease); }
+  .w.enter .card { transform: scale(0.94); opacity: 0; transition: none; }
+  .w.leave { pointer-events: none; }
+  .w.leave .card { transform: scale(0.94); opacity: 0; transition: transform 160ms var(--leave), opacity 160ms var(--leave); }
+  /* blurring what is behind a moving card costs a frame every frame, so it rests while the card moves */
+  .w.moving .face { -webkit-backdrop-filter: none; backdrop-filter: none; background: rgba(30,30,36,0.62); }
+  .ghost { position: absolute; left: 0; top: 0; z-index: 1; box-sizing: border-box; border: 1px solid rgba(255,255,255,0.4);
+           border-radius: 14px; background: rgba(255,255,255,0.07); pointer-events: none; opacity: 0; transition: opacity 120ms ease; }
+  .ghost.on { opacity: 1; transition-duration: 80ms; }
   .w b { display: block; font-size: 9px; letter-spacing: 0.06em; text-transform: uppercase; opacity: 0.65; }
   .w .big { font: 700 22px 'Inter Display', 'Inter', sans-serif; margin-top: 2px; }
   .w .bars i { display: block; height: 3px; border-radius: 2px; margin-top: 6px; background: rgba(255,255,255,0.2); }
   .w .bars i::after { content: ''; display: block; height: 100%; border-radius: 2px; width: var(--v); background: var(--c); }
-  .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%) translateY(20px); opacity: 0; transition: all 0.3s;
+  .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%) translateY(8px) scale(0.97); opacity: 0;
+           transition: transform 160ms var(--leave), opacity 160ms var(--leave);
            background: rgba(30,30,36,0.9); color: #fff; padding: 9px 16px; border-radius: 99px; font-size: 13px; }
-  .toast.show { opacity: 1; transform: translateX(-50%); }
+  .toast.show { opacity: 1; transform: translateX(-50%); transition: transform 240ms var(--ease), opacity 240ms var(--ease); }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { transition: none !important; }
+  }
 </style>
 </head>
 <body>
@@ -95,13 +123,13 @@ const post = m => { try { window.webkit.messageHandlers.app.postMessage(JSON.str
 const toast = t => { const el = document.getElementById('toast'); el.textContent = t; el.classList.add('show');
                      clearTimeout(toast.t); toast.t = setTimeout(() => el.classList.remove('show'), 1800); };
 
-function fit() {
+function fit(glides) {
   const wrap = screen.parentElement.getBoundingClientRect();
   scale = Math.min((wrap.width - 44) / S.w, (wrap.height - 44) / S.h);
   screen.style.width = S.w * scale + 'px'; screen.style.height = S.h * scale + 'px';
-  render();
+  render({glide: glides === true});
 }
-addEventListener('resize', fit);
+addEventListener('resize', () => { if (drag) drag.end(true); fit(); });
 
 function mock(kind) {
   if (kind === 'clock') return '<b style="color:#4da3ff">Saturday</b><div class="big">3:29 PM</div>';
@@ -112,20 +140,79 @@ function mock(kind) {
   return '<b>Now playing</b><div style="display:flex;gap:6px;margin-top:5px"><span style="width:28px;height:28px;border-radius:6px;background:linear-gradient(135deg,#5e5ce6,#ff375f)"></span><span style="opacity:.8">Song title<br>Artist</span></div>';
 }
 
-function render() {
-  screen.querySelectorAll('.w, .zone').forEach(e => e.remove());
-  const z = (x, y, w, h, t) => { const d = document.createElement('div'); d.className = 'zone'; d.textContent = t;
-    Object.assign(d.style, {left: x * scale + 'px', top: y * scale + 'px', width: w * scale + 'px', height: h * scale + 'px'}); screen.appendChild(d); };
-  z(S.w * 0.32, 4, S.w * 0.36, S.top - 8, 'top bar');
-  z(S.dock[0], S.dock[1], S.dock[2], S.dock[3], 'dock');
-  for (const it of items) {
-    const d = document.createElement('div');
-    d.className = 'w' + (it === sel ? ' sel' : '');
-    d.innerHTML = mock(it.kind);
-    Object.assign(d.style, {left: it.x * scale + 'px', top: it.y * scale + 'px', width: it.w * scale + 'px', height: it.h * scale + 'px',
-                            fontSize: Math.max(8, 16 * scale) + 'px'});
-    d.addEventListener('pointerdown', e => startDrag(e, it, d));
-    screen.appendChild(d);
+// One element per item, found again by the item's key: an element that stays can move, one that is rebuilt
+// can only appear. left/top/width/height are set, never animated; all travel is a transform.
+const els = new Map();   // key -> {el, face, kind, x, y (where left/top have it), t (rest timer)}
+const EASE = 'cubic-bezier(0.22, 1, 0.36, 1)';
+const still = () => !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+const make = (cls, parent) => { const d = document.createElement('div'); d.className = cls; parent.appendChild(d); return d; };
+const zones = ['top bar', 'dock'].map(t => { const d = make('zone', screen); d.textContent = t; return d; });
+const ghost = make('ghost', screen);
+const box = (d, x, y, w, h) => Object.assign(d.style, {left: x * scale + 'px', top: y * scale + 'px', width: w * scale + 'px', height: h * scale + 'px'});
+
+// how far from its left/top the element is right now, mid-glide included
+function offset(el) {
+  const m = /^matrix\(([^)]*)\)/.exec(getComputedStyle(el).transform || '');
+  if (!m) return [0, 0];
+  const v = m[1].split(',').map(Number);
+  return [v[4], v[5]];
+}
+function hold(el, x, y) { el.style.transition = 'none'; el.style.transform = x || y ? `translate(${x}px, ${y}px)` : ''; }
+
+function rest(n, ms) {   // ms: how long it still moves
+  n.el.classList.add('moving'); clearTimeout(n.t);
+  n.t = setTimeout(() => n.el.classList.remove('moving', 'born'), ms + 40);
+}
+
+// FLIP: put left/top at the new place, hold the element where it was seen, then let the transform go to zero.
+// Reading the live transform is what lets a second click carry on from the middle of a glide.
+function glide(n, x, y, ms, delay) {
+  const [tx, ty] = offset(n.el), dx = n.x + tx - x, dy = n.y + ty - y;
+  n.x = x; n.y = y; n.el.style.left = x + 'px'; n.el.style.top = y + 'px';
+  if (still() || (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5)) { hold(n.el, 0, 0); clearTimeout(n.t); n.el.classList.remove('moving', 'born'); return; }
+  hold(n.el, dx, dy);
+  void n.el.offsetWidth;                                   // the start has to be styled before the transition is set
+  n.el.style.transition = `transform ${ms}ms ${EASE} ${delay}ms`;
+  n.el.style.transform = 'translate(0px, 0px)';
+  rest(n, ms + delay);
+}
+
+function create(it) {
+  const el = document.createElement('div');
+  el.className = 'w';
+  const face = make('face', make('card', el));
+  const n = {el, face, kind: null, x: null, y: null, t: 0};
+  el.addEventListener('pointerdown', e => startDrag(e, el.item, n));
+  els.set(it.key, n);
+  return n;
+}
+
+// opt.glide: moved items travel there (opt.order sets who leaves first); opt.born: this one grows in
+function render(opt = {}) {
+  box(zones[0], S.w * 0.32, 4, S.w * 0.36, S.top - 8);
+  box(zones[1], ...S.dock);
+  const keys = new Set(items.map(i => i.key));
+  for (const [key, n] of els) if (!keys.has(key)) { clearTimeout(n.t); n.el.remove(); els.delete(key); }
+  let waiting = 0;
+  for (const it of opt.order || items) {
+    const n = els.get(it.key) || create(it), x = it.x * scale, y = it.y * scale;
+    n.el.item = it;                                        // a reload brings new item objects for the same keys
+    if (n.kind !== it.kind) { n.kind = it.kind; n.face.innerHTML = mock(it.kind); }
+    n.el.classList.toggle('sel', it === sel);
+    Object.assign(n.el.style, {width: it.w * scale + 'px', height: it.h * scale + 'px', fontSize: Math.max(8, 16 * scale) + 'px'});
+    if (drag && drag.n === n) continue;                    // the hand has it
+    if (n.x !== x || n.y !== y) {                          // same place: leave a running glide alone
+      if (opt.glide && n.x !== null) {
+        const [tx, ty] = offset(n.el);
+        glide(n, x, y, 320, tx || ty ? 0 : 25 * waiting++);   // already on its way: no second wait
+      } else { n.x = x; n.y = y; n.el.style.left = x + 'px'; n.el.style.top = y + 'px'; hold(n.el, 0, 0); }
+    }
+    if (!n.el.parentElement) {
+      const born = opt.born === it && !still();
+      if (born) n.el.classList.add('enter', 'born');
+      screen.appendChild(n.el);
+      if (born) { void n.el.offsetWidth; n.el.classList.remove('enter'); rest(n, 240); }
+    }
   }
   document.getElementById('remove').disabled = !sel;
 }
@@ -135,18 +222,32 @@ function clamp(it) {
   it.y = Math.max(S.top, Math.min(S.h - it.h - MARGIN, Math.round(it.y / GRID) * GRID));
 }
 
-function startDrag(e, it, el) {
-  e.preventDefault(); sel = it; render();
-  const el2 = [...screen.querySelectorAll('.w')][items.indexOf(it)];
-  el2.classList.add('drag'); try { el2.setPointerCapture(e.pointerId); } catch (err) {}
-  const sx = e.clientX, sy = e.clientY, ox = it.x, oy = it.y;
+// While held, the card is exactly under the pointer and the outline shows the grid place it will take.
+// it.x/it.y are that place all along, so what Save sends does not depend on the motion.
+let drag = null;   // {n, end}
+function startDrag(e, it, n) {
+  e.preventDefault(); if (drag) drag.end(true);
+  sel = it; render();
+  const el = n.el, [tx, ty] = offset(el);                  // may be caught in the middle of a glide
+  hold(el, tx, ty); clearTimeout(n.t); el.classList.remove('born'); el.classList.add('drag', 'moving');
+  try { el.setPointerCapture(e.pointerId); } catch (err) {}
+  const sx = e.clientX, sy = e.clientY, ox = it.x + tx / scale, oy = it.y + ty / scale;
+  const outline = () => { ghost.style.transform = `translate(${it.x * scale}px, ${it.y * scale}px)`; };
+  Object.assign(ghost.style, {width: it.w * scale + 'px', height: it.h * scale + 'px'});
   const move = ev => {
-    it.x = ox + (ev.clientX - sx) / scale; it.y = oy + (ev.clientY - sy) / scale; clamp(it);
-    el2.style.left = it.x * scale + 'px'; el2.style.top = it.y * scale + 'px';
+    const dx = ev.clientX - sx, dy = ev.clientY - sy;
+    it.x = ox + dx / scale; it.y = oy + dy / scale; clamp(it);
+    hold(el, tx + dx, ty + dy); outline(); ghost.classList.add('on');
   };
-  const up = () => { el2.removeEventListener('pointermove', move); el2.removeEventListener('pointerup', up);
-                     el2.classList.remove('drag'); dirty = true; };
-  el2.addEventListener('pointermove', move); el2.addEventListener('pointerup', up);
+  const end = settle => {
+    el.removeEventListener('pointermove', move); ends.forEach(t => el.removeEventListener(t, up));
+    drag = null; el.classList.remove('drag'); ghost.classList.remove('on');
+    if (settle) glide(n, it.x * scale, it.y * scale, 240, 0);
+  };
+  const up = () => { end(true); dirty = true; };
+  const ends = ['pointerup', 'pointercancel', 'lostpointercapture'];
+  el.addEventListener('pointermove', move); ends.forEach(t => el.addEventListener(t, up));
+  drag = {n, end};
 }
 
 function freeSpot(w, h) {
@@ -167,34 +268,54 @@ function arrange(how) {
     let y = S.top + 8; const x = how === 'left' ? 24 : S.w - 302 - 24;
     for (const it of list) { it.x = x; it.y = y; y += it.h + GAP; clamp(it); }
   }
-  dirty = true; render();
+  dirty = true; render({glide: true, order: list});
 }
 
 document.querySelectorAll('[data-add]').forEach(b => b.addEventListener('click', () => {
   const kind = b.dataset.add, [w, h] = DEFAULT_SIZE[kind], [x, y] = freeSpot(w, h);
   const it = {key: 'n' + (++keyN), id: null, kind, x, y, w, h}; clamp(it);
-  items.push(it); sel = it; dirty = true; render(); toast(NAMES[kind] + ' added');
+  items.push(it); sel = it; dirty = true; render({born: it}); toast(NAMES[kind] + ' added');
 }));
 document.querySelectorAll('[data-arrange]').forEach(b => b.addEventListener('click', () => arrange(b.dataset.arrange)));
 document.getElementById('remove').addEventListener('click', () => {
-  if (!sel) return; items = items.filter(i => i !== sel); sel = null; dirty = true; render();
+  if (!sel) return;
+  const n = els.get(sel.key);
+  if (drag && drag.n === n) drag.end(false);
+  items = items.filter(i => i !== sel); sel = null; dirty = true;
+  if (n && !still()) {                                     // out of the list now, off the screen 160 ms later
+    els.delete(n.el.item.key); clearTimeout(n.t); n.el.classList.remove('born'); n.el.classList.add('leave', 'moving');
+    setTimeout(() => n.el.remove(), 180);
+  }
+  render();
 });
 addEventListener('keydown', e => { if ((e.key === 'Delete' || e.key === 'Backspace') && sel) document.getElementById('remove').click(); });
 document.getElementById('save').addEventListener('click', () => {
+  toast('Saving…');   // the widgets take a moment to answer; the click must not
   post({cmd: 'save', items: items.map(i => ({id: i.id, kind: i.kind, x: Math.round(i.x), y: Math.round(i.y)}))});
 });
 document.getElementById('close').addEventListener('click', () => post({cmd: dirty ? 'close-dirty' : 'close'}));
 screen.addEventListener('pointerdown', e => { if (e.target === screen) { sel = null; render(); } });
 
 // called from Python
+let loaded = false;
 window.loadLayout = data => {
+  if (drag) drag.end(true);
   S.w = data.screen[0]; S.h = data.screen[1];
   if (data.top) S.top = data.top;
   if (data.dock) S.dock = data.dock;
   if (data.wallpaper) screen.style.backgroundImage = `url("${data.wallpaper}")`;
-  items = data.items.map(i => ({key: 'e' + i.id, id: i.id, kind: i.kind, x: i.x, y: i.y,
+  const old = items, taken = new Set();
+  items = data.items.map(i => ({id: i.id, kind: i.kind, x: i.x, y: i.y,
                                 w: i.w || DEFAULT_SIZE[i.kind][0], h: i.h || DEFAULT_SIZE[i.kind][1]}));
-  sel = null; dirty = !!data.dirty; fit();
+  // after a save the same widgets come back: keep their keys, so their elements stay
+  for (const it of items) { const o = old.find(o => o.id === it.id); if (o) { it.key = o.key; taken.add(o); } }
+  // one added here had no id yet: it is the nearest new one of its kind
+  const far = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  for (const it of items.filter(i => !i.key)) {
+    const o = old.filter(o => o.id === null && o.kind === it.kind && !taken.has(o)).sort((a, b) => far(a, it) - far(b, it))[0];
+    if (o) { it.key = o.key; taken.add(o); } else it.key = 'e' + it.id;
+  }
+  sel = null; dirty = !!data.dirty; fit(loaded); loaded = true;   // the first layout is just there
 };
 window.saved = msg => { dirty = false; toast(msg || 'Saved'); };
 fit();

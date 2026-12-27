@@ -9,6 +9,10 @@ var PRESETS = {
     magnify:   { k: 900, c: 60 },   // dock swell, critically damped
     lead:      { k: 750, c: 46 },   // the two edges of a gliding pill: the front one is quicker,
     trail:     { k: 390, c: 33 },   // so it stretches while it travels
+    // the tempo of these three follows SmoothUI (MIT, (c) 2024 Eduardo Calvo)
+    track:     { k: 2629, c: 102.5 },  // the dock's wave after the pointer: there in 0.18 s, no overshoot
+    influence: { k: 1087, c: 65.9 },   // the wave rising and sinking: 0.28 s
+    toast:     { k: 484, c: 36 },      // banners: 0.3 s and a breath past the place
 };
 
 const MAX_FRAME = 1 / 30;   // a stalled frame never teleports or explodes a spring
@@ -70,4 +74,23 @@ var Stretch = class {
         const a = this.a.step(dt), b = this.b.step(dt);
         return a || b;
     }
+};
+
+// A tween on the ticker. Its time is the sum of the frames delivered, 1/30 s each at most, so a late
+// frame delays it and never makes it jump. step(p) gets 0..1 and must end on 1; done() runs once, at the
+// end or on finish(), but not after cancel().
+var tween = function (ticker, seconds, step, done = null) {
+    let t = 0, over = false;
+    const job = {
+        finish() { if (over) return; over = true; ticker.remove(job); step(1); if (done) done(); },
+        cancel() { if (over) return; over = true; ticker.remove(job); },
+        get running() { return !over; },
+    };
+    ticker.add(job, dt => {
+        t += dt;
+        if (t >= seconds) { job.finish(); return false; }
+        step(t / seconds);
+        return true;
+    });
+    return job;
 };

@@ -1,11 +1,38 @@
 // Geometry of the dock and the bar. Pure: no imports, tested headless.
 
-// cos^2 falloff: full size under the pointer, 1 from `reach` px away, flat at both ends
+// The dock's wave. falloff, falloffIntegral, centreShift and solvePointer are ported from the dock of
+// SmoothUI (MIT, (c) 2024 Eduardo Calvo).
+
+// Raised cosine: 1 under the pointer, 0 from `reach` px away, flat at both ends
+var falloff = function (delta, reach) {
+    const d = Math.abs(delta);
+    return d < reach ? (1 + Math.cos(Math.PI * d / reach)) / 2 : 0;
+};
+
+// Signed integral of falloff from 0 to `delta`
+var falloffIntegral = function (delta, reach) {
+    const d = Math.min(Math.abs(delta), reach);
+    return Math.sign(delta) * (reach / (2 * Math.PI) * Math.sin(Math.PI * d / reach) + d / 2);
+};
+
+// How far (per unit of gain) the point under the wave moves because the row stays centred while it
+// grows. `first` and `last` are the resting centres of the end icons, `width` that of an icon.
+var centreShift = function (pointer, first, last, width, reach) {
+    const a = first - pointer, b = last - pointer;
+    return (falloffIntegral(a, reach) + falloffIntegral(b, reach)) / 2 +
+        width * (falloff(b, reach) - falloff(a, reach)) / 4;
+};
+
+// The pointer is seen on the magnified row, the wave lives on the resting one: find the resting place
+// that is drawn at `seen`, so that the peak stays under the pointer. A few fixed-point steps do it.
+var solvePointer = function (seen, gain, first, last, width, reach) {
+    let pointer = seen;
+    for (let step = 0; step < 3; step++) pointer = seen + gain * centreShift(pointer, first, last, width, reach);
+    return pointer;
+};
+
 var magnifyScale = function (distance, reach, max) {
-    const d = Math.abs(distance);
-    if (d >= reach) return 1;
-    const c = Math.cos(Math.PI / 2 * d / reach);
-    return 1 + (max - 1) * c * c;
+    return 1 + (max - 1) * falloff(distance, reach);
 };
 
 // How far each icon moves so that scaled neighbours never overlap; the row grows from its centre

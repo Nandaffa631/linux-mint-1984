@@ -37,6 +37,63 @@ function run(argv, cb) {
     }
 }
 
+// The round icon under a finger: it dips while the button is held and springs back a little past its size,
+// so a click is answered before nmcli or wpctl have said anything.
+var PRESS_SCALE = 0.86;
+
+// One spring per pressed actor, all on one frame clock that runs only while one of them moves. Time is
+// summed from delivered frames, at most 1/30 s each: a late frame slows the spring and never skips it.
+// env: frames(on), now() in seconds, animate() is false when animations are switched off.
+var PressSprings = class {
+    constructor(env) {
+        this.env = env;
+        this.moving = new Map();        // actor -> {x, v, target}
+        this.running = false; this.t = 0;
+    }
+
+    aim(actor, down) {
+        let target = down ? PRESS_SCALE : 1;
+        if (!this.env.animate()) { this.moving.delete(actor); actor.set_scale(1, 1); this._rest(); return; }
+        let s = this.moving.get(actor);
+        if (!s) {
+            if (!down && actor.scale_x === 1) return;
+            s = {x: actor.scale_x, v: 0};
+            this.moving.set(actor, s);
+        }
+        s.target = target;              // retargeting keeps the velocity
+        if (this.running) return;
+        this.running = true;
+        this.t = this.env.now();
+        this.env.frames(true);
+    }
+
+    frame() {
+        let t = this.env.now(), dt = Math.max(0, Math.min(1 / 30, t - this.t));
+        this.t = t;
+        for (let [actor, s] of this.moving) {
+            for (let n = 4; n > 0; n--) {
+                s.v += (-420 * (s.x - s.target) - 26 * s.v) * dt / 4;
+                s.x += s.v * dt / 4;
+            }
+            let still = Math.abs(s.x - s.target) < 0.002 && Math.abs(s.v) < 0.05;
+            if (still) { s.x = s.target; this.moving.delete(actor); }
+            actor.set_scale(s.x, s.x);
+        }
+        this._rest();
+    }
+
+    stop() {
+        this.moving.clear();
+        this._rest();
+    }
+
+    _rest() {
+        if (this.moving.size || !this.running) return;
+        this.running = false;
+        this.env.frames(false);
+    }
+};
+
 class Tile {
     // A toggle (or action) tile: round icon bubble + title + subtitle.
     constructor(iconName, title, onClick, wide = true) {
@@ -101,6 +158,16 @@ class ControlCenterApplet extends Applet.IconApplet {
         this._volTimer = 0;
         this._pendingVol = null;
         this._closedId = 0;
+
+        this.iface = new Gio.Settings({schema_id: 'org.cinnamon.desktop.interface'});
+        this.timeline = new Clutter.Timeline({duration: 1000});
+        this.timeline.set_repeat_count(-1);
+        this._frameId = this.timeline.connect('new-frame', () => this.press.frame());
+        this.press = new PressSprings({
+            frames: on => { if (on) this.timeline.start(); else this.timeline.stop(); },
+            now: () => GLib.get_monotonic_time() / 1e6,
+            animate: () => this.iface.get_boolean('enable-animations'),
+        });
 
         this._build();
         this.menu.connect('open-state-changed', (m, open) => {
@@ -186,7 +253,22 @@ class ControlCenterApplet extends Applet.IconApplet {
         card.add_child(sliderRow);
         root.add_child(card);
 
+        for (let t of [this.wifi, this.dnd, this.night, this.gaming, this.mic, this.look, standby, sleep,
+                       shot, settings, display, wallpaper]) this._answers(t.actor, t.bubble);
+        this._answers(this.muteBtn, this.muteIcon);
+
         this.menu.addActor(root);
+    }
+
+    // St never announces its `pressed` property, but the :active style comes and goes with it.
+    _answers(button, icon) {
+        let down = false;
+        icon.set_pivot_point(0.5, 0.5);
+        button.connect('notify::pseudo-class', () => {
+            if (button.has_style_pseudo_class('active') === down) return;
+            down = !down;
+            this.press.aim(icon, down);
+        });
     }
 
     // Run fn once the menu has finished closing: a signal, not a guessed delay.
@@ -299,6 +381,8 @@ class ControlCenterApplet extends Applet.IconApplet {
         if (this._closedId) { this.menu.disconnect(this._closedId); this._closedId = 0; }
         for (let [obj, id] of this._sigs) { try { obj.disconnect(id); } catch (e) {} }
         this._sigs = [];
+        this.press.stop();
+        this.timeline.disconnect(this._frameId);
         this.menu.destroy();
     }
 }

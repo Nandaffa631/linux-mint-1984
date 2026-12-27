@@ -1,6 +1,6 @@
 # Linux Mint 1984: inventory
 
-Components, versions, sources and licences as of 2026-12-25. Versions of this project's parts come from the repository; versions of third-party parts are the ones on the reference machine.
+Components, versions, sources and licences as of 2026-12-27. Versions of this project's parts come from the repository; versions of third-party parts are the ones on the reference machine.
 
 Reference machine: Linux Mint 22.3, Cinnamon 6.6.9, X11, AMD RX 580, 1366x768 screen. Install and removal are described in [README.md](README.md). File names under `extensions/` and the `@liquid-glass` UUIDs keep the project's earlier name.
 
@@ -8,14 +8,14 @@ Reference machine: Linux Mint 22.3, Cinnamon 6.6.9, X11, AMD RX 580, 1366x768 sc
 
 | Name | Version | In the repository | Installed to |
 |---|---|---|---|
-| Big Brother Eye (extension) | 1.2 | `extensions/big-brother-eye@liquid-glass` | `~/.local/share/cinnamon/extensions/` |
-| Glass Motion (extension) | 1.1 | `extensions/glass-motion@liquid-glass` | same |
+| Big Brother Eye (extension) | 1.3 | `extensions/big-brother-eye@liquid-glass` | `~/.local/share/cinnamon/extensions/` |
+| Glass Motion (extension) | 1.2 | `extensions/glass-motion@liquid-glass` | same |
 | Glass Session (extension) | 1.0 | `extensions/glass-session@liquid-glass` | same |
-| Glass Wallpaper (extension) | 1.0 | `extensions/glass-wallpaper@liquid-glass` | same |
-| Mac Dock FX (extension) | 1.12 | `extensions/mac-dock-fx@liquid-glass` | same |
+| Glass Wallpaper (extension) | 1.1 | `extensions/glass-wallpaper@liquid-glass` | same |
+| Mac Dock FX (extension) | 1.13 | `extensions/mac-dock-fx@liquid-glass` | same |
 | Windows Keys (extension) | 1.0 | `extensions/windows-keys@liquid-glass` | same |
-| Control Center (applet) | 1.0 | `applets/control-center@liquid-glass` | `~/.local/share/cinnamon/applets/` |
-| Glass Widgets (desklet) | 1.3 | `desklets/glass-widgets@liquid-glass` | `~/.local/share/cinnamon/desklets/` |
+| Control Center (applet) | 1.1 | `applets/control-center@liquid-glass` | `~/.local/share/cinnamon/applets/` |
+| Glass Widgets (desklet) | 1.4 | `desklets/glass-widgets@liquid-glass` | `~/.local/share/cinnamon/desklets/` |
 | Widgets app | | `apps/glass-widgets-editor` | `~/.local/bin`, `~/.local/share/glass-widgets/` |
 | Ministry of Truth | | `apps/ministry-of-truth` | `~/.local/bin` |
 | StandBy | | `scripts/glass-standby`, `standby/` | `~/.local/bin`, `~/.local/share/glass-standby/` |
@@ -27,7 +27,7 @@ Reference machine: Linux Mint 22.3, Cinnamon 6.6.9, X11, AMD RX 580, 1366x768 sc
 
 | Name | Version | Licence | Source | What the project does with it |
 |---|---|---|---|---|
-| Blur Cinnamon | 2.7.1 | GPL-3.0 (lens code partly from Blur My Shell) | https://github.com/klangman/BlurCinnamon | patched: `extensions/blur-cinnamon-patched` (changes listed in its `NOTICE`) |
+| Blur Cinnamon | 2.7.1 | GPL-3.0 (lens code partly from Blur My Shell) | https://github.com/klangman/BlurCinnamon | 2.7.1 unchanged in `third-party`; patched: `extensions/blur-cinnamon-patched` (changes listed in its `NOTICE`) |
 | Centered Cinnamon Dock | 1.2 | no licence file in the package | https://github.com/mostlynick3/centered-cinnamon-dock | patched: `extensions/centered-cinnamon-dock-patched.js` |
 | Magic Lamp Effect | 1.0.0 (commit `886a883`, folder `5.6`) | GPL-3.0 or later | https://github.com/klangman/CinnamonMagicLamp | patched: `extensions/magic-lamp-patched.js` |
 | Rounded Corners | 1.0.2 | GPL-3.0 | https://github.com/klangman/CinnamonRoundedCorners | used as is, optional |

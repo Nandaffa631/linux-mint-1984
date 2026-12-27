@@ -13,21 +13,25 @@
     font-family: 'Inter Display', 'Inter', 'Cantarell', sans-serif;
     cursor: none; user-select: none; -webkit-font-smoothing: antialiased;
   }
+  /* coming in: 240 ms ease-out; leaving: a quicker 160 ms (the rule without .on) */
   .face { position: absolute; inset: 0; opacity: 0; transform: scale(0.965);
-          transition: opacity 0.7s ease, transform 0.7s cubic-bezier(0.2, 0.8, 0.2, 1); }
-  .face.on { opacity: 1; transform: none; }
+          transition: opacity 0.16s ease-in, transform 0.16s ease-in; }
+  .face.on { opacity: 1; transform: none;
+             transition: opacity 0.24s cubic-bezier(0.22, 1, 0.36, 1), transform 0.24s cubic-bezier(0.22, 1, 0.36, 1); }
+  /* a face nobody sees stands still: nothing under it is repainted */
+  .face:not(.on) *, .face:not(.on) *::before { animation-play-state: paused !important; }
   .date { font-weight: 500; letter-spacing: 0.02em; }
   #dim { position: fixed; inset: 0; background: #000; opacity: 0; transition: opacity 3s; pointer-events: none; }
   body.night #dim { opacity: 0.55; }
   #dots { position: fixed; bottom: 30px; left: 50%; transform: translateX(-50%); display: flex; gap: 9px;
-          opacity: 0; transition: opacity 0.5s; }
-  #dots.show { opacity: 1; }
-  #dots i { width: 7px; height: 7px; border-radius: 4px; background: rgba(255,255,255,0.35); transition: background 0.3s; }
-  #dots i.on { background: #fff; }
+          opacity: 0; transition: opacity 0.12s ease-in; }
+  #dots.show { opacity: 1; transition: opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1); }
+  #dots i { width: 7px; height: 7px; border-radius: 4px; background: #fff; opacity: 0.35; transition: opacity 0.12s; }
+  #dots i.on { opacity: 1; }
   #hint { position: fixed; top: 28px; left: 50%; transform: translateX(-50%); padding: 9px 18px; border-radius: 99px;
           font: 500 14px 'Inter', sans-serif; color: rgba(255,255,255,0.85); background: rgba(255,255,255,0.10);
-          border: 1px solid rgba(255,255,255,0.18); opacity: 0; transition: opacity 0.6s; }
-  #hint.show { opacity: 1; }
+          border: 1px solid rgba(255,255,255,0.18); opacity: 0; transition: opacity 0.16s ease-in; }
+  #hint.show { opacity: 1; transition: opacity 0.24s cubic-bezier(0.22, 1, 0.36, 1); }
 
   /* ---------- shared glass ---------- */
   .wallbg { position: absolute; inset: -30px; background: radial-gradient(circle at 25% 30%, #3a7bd5, transparent 55%),
@@ -46,7 +50,8 @@
   .gl.sheen::before { content: ''; position: absolute; top: -50%; left: -60%; width: 45%; height: 200%;
                       background: linear-gradient(90deg, transparent, rgba(255,255,255,0.15), transparent);
                       transform: rotate(18deg); animation: sheen 11s ease-in-out infinite; }
-  @keyframes sheen { 0%, 55% { left: -60%; } 100% { left: 130%; } }
+  /* a transform, so no layout: the strip is 45% wide, and 422% of that is the 190% of the card it crosses */
+  @keyframes sheen { 0%, 55% { transform: translateX(0) rotate(18deg); } 100% { transform: translateX(422%) rotate(18deg); } }
   @keyframes drift { from { transform: translate(0, 0) scale(1); } to { transform: translate(9vw, 6vh) scale(1.12); } }
   .label { font-size: 2.1vh; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; opacity: 0.6; }
 
@@ -102,7 +107,13 @@
   body.leaving .face { opacity: 0 !important; transform: scale(1.05); transition: opacity 0.4s ease, transform 0.6s ease; }
   body.leaving #dim, body.leaving #dots, body.leaving #hint { opacity: 0 !important; transition: opacity 0.3s; }
   /* plain close (opened by hand): a quick fade to black before the window goes */
-  body.closing .face { opacity: 0 !important; transform: scale(0.97); transition: opacity 0.22s ease, transform 0.22s ease; }
+  body.closing .face { opacity: 0 !important; transform: scale(0.97); transition: opacity 0.16s ease-in, transform 0.16s ease-in; }
+  /* reduce motion: faces fade in place, and nothing drifts or sweeps */
+  @media (prefers-reduced-motion: reduce) {
+    .face, body.closing .face { transform: none; }
+    .orb, .blob, .gl.sheen::before, #widgets .state i { animation: none !important; }
+    .gl.sheen::before { display: none; }
+  }
 
   /* 1. Liquid glass: the time on a slab of glass over the wallpaper */
   #glass .card { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
@@ -415,7 +426,7 @@ const leave = () => {
   if (!ready() || leaving) return;
   leaving = true;
   if (LOCK) morphToLock();
-  else { document.body.classList.add('closing'); setTimeout(() => post('exit'), 230); }
+  else { document.body.classList.add('closing'); setTimeout(() => post('exit'), 175); }   // just past the 0.16 s fade
 };
 addEventListener('keydown', e => {
   if (['ArrowLeft', 'ArrowUp'].includes(e.key)) { e.preventDefault(); show(idx - 1, true); }
@@ -434,7 +445,10 @@ addEventListener('mousemove', e => {
   last = [e.screenX, e.screenY];
 });
 
-show(idx, false); tick();
+// The first face comes in like any other: it has to be painted once without .on, or it is just there.
+// The clock is filled in before that, and arrows pressed in between keep the face they chose.
+tick();
+requestAnimationFrame(() => requestAnimationFrame(() => show(idx, false)));
 if (P.get('hint') === '1') {
   const h = document.getElementById('hint');
   setTimeout(() => h.classList.add('show'), 400); setTimeout(() => h.classList.remove('show'), 3800);

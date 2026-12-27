@@ -19,6 +19,7 @@ const ModalDialog = imports.ui.modalDialog;
 const OsdWindow = imports.ui.osdWindow;
 const { Ticker } = require('./ticker');
 const { Sway } = require('./sway');
+const { Spring, tween } = require('./spring');
 const { Dock } = require('./dock');
 const { TopBar } = require('./topbar');
 const { Menus } = require('./menus');
@@ -98,8 +99,7 @@ function disable() {
     menus.disable();
     dock.disable();
     topBar.disable();
-    if (originalTooltipShow) Tooltips.PanelItemTooltip.prototype.show = originalTooltipShow;
-    originalTooltipShow = null;
+    unpatchTooltips();
     unpatchDialogs();
     unpatchOsd();
     if (glassSignalId) Gio.DBus.session.signal_unsubscribe(glassSignalId);
@@ -296,11 +296,103 @@ function unpatchEndSessionDialog() {
 }
 
 // ---- notification banners like macOS ----
-// Cinnamon fades a banner in and slides it up when it goes. Here: it pops out of the top-right corner
-// with a soft spring, and slides out to the right when it goes. Blur Cinnamon hooks the prototype's
-// _hideNotification to remove its blur backdrop, so hiding still goes through the prototype chain and
-// only the animation parameters are changed. Showing keeps the banner in place (no slide) so Blur's
-// backdrop, which sits at the banner's final position, always matches it.
+// Cinnamon fades a banner in and slides it up when it goes. Here: it comes in from the right with a soft
+// spring, and slides out to the right when it goes. Both run on the shared ticker, not on Clutter's wall
+// clock: a late frame delays them and never skips the start, and remove_all_transitions() from Cinnamon
+// or Blur cannot swallow the completion the tray's state waits for. Blur Cinnamon hooks the prototype's
+// _hideNotification, so hiding still goes through the prototype chain and only the animation is replaced.
+// Its glass follows the bin's translation, scale and opacity.
+const BANNER_FROM_X = 36, BANNER_FROM_SCALE = 0.96;
+const BANNER_FADE_IN = 0.14, BANNER_LEAVE = 0.18;   // seconds
+let bannerJob = null;          // the banner's animation, in or out: never both
+
+// the main switch of the Effects page and the one for windows, together as in Cinnamon's windowManager.js
+function motionOn() {
+    return Main.animations_enabled && global.settings.get_boolean('desktop-effects');
+}
+
+function dropBannerJob() {
+    if (bannerJob) bannerJob.cancel();
+    bannerJob = null;
+}
+
+// fresh: not on screen yet. Otherwise it goes on from wherever it is, also back from half way out.
+function arriveBanner(tray, fresh) {
+    const bin = tray._notificationBin, notification = tray._notification;
+    // an update must not start the entrance again
+    if (bannerJob && bannerJob.arriving === notification) return;
+    dropBannerJob();
+    const x = fresh ? BANNER_FROM_X : bin.translation_x;
+    const scale = fresh ? BANNER_FROM_SCALE : bin.scale_x;
+    const opacity = fresh ? 0 : bin.opacity;
+    const place = (p, fade) => {
+        const s = 1 + (scale - 1) * (1 - p);
+        bin.translation_x = x * (1 - p);
+        bin.set_scale(s, s);
+        bin.opacity = Math.round(opacity + (255 - opacity) * fade);
+    };
+    const arrived = () => {
+        bannerJob = null;
+        place(1, 1);
+        // Chrome took the pointer region while the bin was off its place, and a translation or scale does
+        // not make it look again. Cinnamon's own tray asks for a new one with this call.
+        try {
+            Main.layoutManager._chrome.modifyActorParams(bin, {});
+        } catch (err) {
+            global.logError('mac-dock-fx: banner input region: ' + err);
+        }
+        if (tray._notification && tray._notificationState === MessageTray.State.SHOWING)
+            tray._showNotificationCompleted();
+    };
+    if (!motionOn()) return arrived();
+    place(0, 0);
+    const spring = new Spring('toast', x === 0 && scale === 1 ? 1 : 0, 0.002);
+    spring.to(1);
+    let time = 0;
+    const job = {
+        arriving: notification,
+        cancel() { ticker.remove(job); },
+        finish() { ticker.remove(job); arrived(); },
+    };
+    bannerJob = job;
+    ticker.add(job, dt => {
+        time += dt;
+        const moving = spring.step(dt);
+        if (!moving && time >= BANNER_FADE_IN) {
+            job.finish();
+            return false;
+        }
+        place(spring.x, 1 - Math.pow(1 - Math.min(1, time / BANNER_FADE_IN), 3));
+        return true;
+    });
+}
+
+// done: what Cinnamon's own ease did when the banner was gone
+function leaveBanner(tray, done) {
+    dropBannerJob();
+    const bin = tray._notificationBin;
+    const x = bin.translation_x, scale = bin.scale_x, opacity = bin.opacity;
+    const away = Math.round(bin.width * 0.5) + 48;
+    const place = p => {
+        const quick = p * p * p, s = scale + (0.96 - scale) * quick;
+        bin.translation_x = x + (away - x) * quick;
+        bin.set_scale(s, s);
+        bin.opacity = Math.round(opacity * (1 - p * p));
+    };
+    const gone = () => {
+        bannerJob = null;                // first: done() may show the next banner at once
+        bin.translation_x = 0;
+        bin.set_scale(1, 1);
+        if (done) done();
+    };
+    bin.set_pivot_point(1.0, 0.0);
+    if (!motionOn()) {
+        bin.opacity = 0;
+        return gone();
+    }
+    bannerJob = tween(ticker, BANNER_LEAVE, place, gone);
+}
+
 function patchNotifications() {
     let tray = Main.messageTray;
     if (!tray || trayPatched) return;
@@ -308,44 +400,28 @@ function patchNotifications() {
         let bin = this._notificationBin;
         bin.remove_all_transitions();
         this._notificationState = MessageTray.State.SHOWING;
-        let fresh = bin.opacity < 128;
+        // Cinnamon sets a new banner to 0; anything above that is already on screen
+        let fresh = bin.opacity === 0 && !(bannerJob && bannerJob.arriving === this._notification);
         bin.set_pivot_point(1.0, 0.0);
-        bin.translation_x = 0;
-        if (fresh) bin.set_scale(0.9, 0.9);
-        hoverCard(this._notification && this._notification.actor);
+        const card = this._notification && this._notification.actor;
+        hoverCard(card);
         // next frame: by then Blur Cinnamon has put its glass behind the card
-        if (fresh && sway) Meta.later_add(Meta.LaterType.BEFORE_REDRAW, () => {
-            if (sway && this._notification) sway.kick(this._notification.actor, { amplitude: 5, bendY: 90 });
+        if (fresh && sway && card) Meta.later_add(Meta.LaterType.BEFORE_REDRAW, () => {
+            if (sway && bin.child === card) sway.kick(card, { amplitude: 5, bendY: 90 });
             return false;
         });
-        bin.ease({opacity: 255, duration: 200, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
-        bin.ease({
-            scale_x: 1, scale_y: 1,
-            duration: fresh ? 380 : 150,
-            mode: fresh ? Clutter.AnimationMode.EASE_OUT_BACK : Clutter.AnimationMode.EASE_OUT_QUAD,
-            onComplete: () => this._showNotificationCompleted(),
-        });
+        arriveBanner(this, fresh);
     };
     tray._hideNotification = function() {
         hoverCard(null);
         let bin = this._notificationBin;
-        let protoEase = bin.ease;
-        bin.ease = function(params) {
-            let q = Object.assign({}, params);
-            let done = params.onComplete;
-            delete q.y;                                   // no slide up...
-            q.translation_x = Math.round(bin.width * 0.5) + 48;   // ...slide out to the right
-            q.scale_x = 0.96; q.scale_y = 0.96;
-            q.duration = 280;
-            q.mode = Clutter.AnimationMode.EASE_IN_CUBIC;
-            q.onComplete = () => { bin.translation_x = 0; bin.set_scale(1, 1); if (done) done(); };
-            bin.set_pivot_point(1.0, 0.0);
-            return protoEase.call(bin, q);
-        };
+        let leaving = null;
+        bin.ease = function(params) { leaving = params; };   // caught here, animated below
         try {
             Object.getPrototypeOf(this)._hideNotification.call(this);
         } finally {
             delete bin.ease;
+            if (leaving) leaveBanner(this, leaving.onComplete);
         }
     };
     trayPatched = tray;
@@ -362,9 +438,14 @@ function hoverCard(card) {
 function unpatchNotifications() {
     hoverCard(null);
     if (!trayPatched) return;
-    try { delete trayPatched._updateShowingNotification; delete trayPatched._hideNotification; } catch (e) {}
-    try { trayPatched._notificationBin.translation_x = 0; trayPatched._notificationBin.set_scale(1, 1); } catch (e) {}
+    const tray = trayPatched;
     trayPatched = null;
+    try { delete tray._updateShowingNotification; delete tray._hideNotification; } catch (e) {}
+    // end what is under way, so the tray's state moves on: a banner that was leaving is gone, and the
+    // next one is Cinnamon's own again
+    try { if (bannerJob) bannerJob.finish(); } catch (e) { global.logError('mac-dock-fx: banner: ' + e); }
+    bannerJob = null;
+    try { tray._notificationBin.translation_x = 0; tray._notificationBin.set_scale(1, 1); } catch (e) {}
 }
 
 // ---- main menu opens smoothly ----
@@ -519,38 +600,218 @@ function stopFrameStats() {
 // Cinnamon puts a dock item's tooltip right above the panel, where the magnified icon now is.
 // Like macOS, show the name centred above the (possibly magnified) icon instead. For the floating top
 // bar Cinnamon assumes a panel that starts at the screen edge: move those below the bar.
+// The first tooltip fades and grows in; going straight on to a neighbour shows its name at once.
 const TOOLTIP_GAP = 6;
+const TIP_SECONDS = 0.14, TIP_FROM = 0.94;
+const TIP_WARM = 0.15;          // seconds after one tooltip left in which its neighbour is instant
+let tipJob = null;              // the tooltip that is growing in
+let tipHiddenAt = -Infinity;
+let dropNeighbours = null;      // stops listening for the pointer reaching a neighbour
+let tipHideBefore = null;       // PanelItemTooltip's own hide, if it had one
+let tipFollow = null;           // {tooltip, stop}: the dock name that stays on its moving icon
+
+function seconds() {
+    return GLib.get_monotonic_time() / 1e6;
+}
+
+function placeTooltip(tooltip) {
+    let actor = tooltip._panelItem && tooltip._panelItem.actor;
+    if (!actor) return;
+    if (topBar && topBar.floating && topBar.contains(actor)) {
+        tooltip._tooltip.set_position(tooltip._tooltip.x, topBar.restBottom() + TOOLTIP_GAP);
+        return;
+    }
+    if (!actor._delegate || !actor._delegate.groupState) return;
+    if (tooltip.orientation !== St.Side.BOTTOM) return;
+    let [, , tw, th] = tooltip._tooltip.get_preferred_size();
+    const lowest = tooltip._tooltip.y;
+    const spot = () => overIcon(actor, tw, th, lowest);
+    const [x, y] = spot();
+    stopFollowing();
+    tooltip._tooltip.set_position(x, y);
+    followIcon(tooltip, actor, spot, x, y);
+}
+
+// centred 8 px above the icon as it looks now (transformed positions include the magnification), and
+// never lower than Cinnamon put it
+function overIcon(actor, tw, th, lowest) {
+    let [ix, iy] = actor.get_transformed_position();
+    let [iw] = actor.get_transformed_size();
+    const box = actor._delegate.iconBox;
+    const top = box ? box.get_transformed_position()[1] : iy;
+    return [Math.max(0, Math.round(ix + iw / 2 - tw / 2)), Math.min(lowest, Math.round(top - th - 8))];
+}
+
+// The dock's wave is often still moving when a name comes up, so the name rides on its icon. By a
+// translation: nothing is laid out again, and Blur's glass follows it. Nothing ticks for this.
+function followIcon(tooltip, actor, spot, x, y) {
+    const label = tooltip._tooltip;
+    const ride = () => {
+        const [nx, ny] = spot();
+        label.translation_x = nx - x;
+        label.translation_y = ny - y;
+    };
+    // the dock writes the scale, then the shift: the later one sees both, and either can stay unchanged
+    const moves = ['notify::scale-y', 'notify::translation-x'].map(name => actor.connect(name, ride));
+    let itemGone = 0, labelGone = 0;
+    const stop = labelDies => {
+        tipFollow = null;
+        for (const id of [...moves, itemGone]) actor.disconnect(id);
+        label.disconnect(labelGone);
+        if (labelDies === true || label.is_finalized()) return;
+        label.translation_x = 0;
+        label.translation_y = 0;
+    };
+    itemGone = actor.connect('destroy', () => stop());
+    labelGone = label.connect('destroy', () => stop(true));
+    tipFollow = { tooltip, stop };
+}
+
+function stopFollowing() {
+    if (tipFollow) tipFollow.stop();
+}
+
+// Blur Cinnamon's glass follows the label's opacity and scale
+function growTooltip(tooltip) {
+    endTooltipGrowth();
+    if (!ticker || !motionOn()) return;
+    const label = tooltip._tooltip;
+    const side = tooltip.orientation;
+    // out of the side that faces its panel
+    label.set_pivot_point(side === St.Side.LEFT ? 0 : side === St.Side.RIGHT ? 1 : 0.5,
+                          side === St.Side.TOP ? 0 : side === St.Side.BOTTOM ? 1 : 0.5);
+    const place = p => {
+        const out = 1 - Math.pow(1 - p, 3), s = TIP_FROM + (1 - TIP_FROM) * out;
+        label.opacity = Math.round(255 * out);
+        label.set_scale(s, s);
+    };
+    place(0);
+    let gone = 0;
+    const job = tween(ticker, TIP_SECONDS, place, () => {
+        label.disconnect(gone);
+        tipJob = null;
+    });
+    // its owner can go away with the tooltip up
+    gone = label.connect('destroy', () => {
+        job.cancel();
+        tipJob = null;
+    });
+    tipJob = job;
+}
+
+function endTooltipGrowth() {
+    if (tipJob) tipJob.finish();
+}
+
+// the panel tooltip that belongs to this actor: dock item, applet or launcher
+function tooltipOf(actor) {
+    const owner = actor._delegate;
+    if (!owner) return null;
+    return [owner.groupState && owner.groupState.tooltip, owner._applet_tooltip, owner._tooltip]
+        .find(t => t && t.item === actor && t._panelItem) || null;
+}
+
+// Cinnamon waits 300 ms before every tooltip. Coming straight from one that was up, the neighbour's
+// must not wait, and only its own enter-event says which neighbour the pointer reached.
+function watchNeighbours(tooltip) {
+    stopWatchingNeighbours();
+    const item = tooltip.item;
+    const parent = item && item.get_parent();
+    if (!parent) return;
+    const watched = new Map();   // actor -> [enter id, destroy id]
+    dropNeighbours = () => {
+        for (const [actor, ids] of watched) ids.forEach(id => actor.disconnect(id));
+        watched.clear();
+    };
+    for (const actor of parent.get_children()) {
+        const next = actor !== item && tooltipOf(actor);
+        if (!next) continue;
+        // connected after Cinnamon's own handler, which has just started the wait
+        watched.set(actor, [actor.connect('enter-event', () => {
+            const straight = seconds() - tipHiddenAt <= TIP_WARM;
+            stopWatchingNeighbours();
+            if (straight) showTooltipNow(next);
+            return Clutter.EVENT_PROPAGATE;
+        }), actor.connect('destroy', () => watched.delete(actor))]);
+    }
+}
+
+function stopWatchingNeighbours() {
+    if (dropNeighbours) dropNeighbours();
+    dropNeighbours = null;
+}
+
+function showTooltipNow(tooltip) {
+    try {
+        if (tooltip.preventShow) return;
+        // A dock item's tooltip is empty until the window list names it, after its own wait, and an
+        // empty one refuses to show. An app with windows gets their preview instead of a name.
+        const group = tooltip.item._delegate && tooltip.item._delegate.groupState;
+        if (group) {
+            if (group.metaWindows.length > 0) return;
+            tooltip.set_text(group.appName);
+        }
+        if (tooltip._showTimer) GLib.source_remove(tooltip._showTimer);
+        tooltip._showTimer = null;
+        const [x, y] = global.get_pointer();
+        tooltip.mousePosition = [x, y];
+        tooltip.show();
+    } catch (e) {
+        global.logError('mac-dock-fx: next tooltip: ' + e);
+    }
+}
+
 function patchTooltips() {
     if (originalTooltipShow) return;
-    originalTooltipShow = Tooltips.PanelItemTooltip.prototype.show;
+    const proto = Tooltips.PanelItemTooltip.prototype;
+    originalTooltipShow = proto.show;
     let orig = originalTooltipShow;
-    Tooltips.PanelItemTooltip.prototype.show = function() {
+    proto.show = function() {
+        const wasUp = this._tooltip.visible;
         orig.call(this);
         try {
-            let actor = this._panelItem && this._panelItem.actor;
-            if (!actor || !this._tooltip.visible) return;
-            if (topBar && topBar.floating && topBar.contains(actor)) {
-                this._tooltip.set_position(this._tooltip.x, topBar.restBottom() + TOOLTIP_GAP);
-                return;
-            }
-            if (!actor._delegate || !actor._delegate.groupState) return;
-            if (this.orientation !== St.Side.BOTTOM) return;
-            let [ix, iy] = actor.get_transformed_position();
-            let [iw] = actor.get_transformed_size();
-            let [, , tw, th] = this._tooltip.get_preferred_size();
-            let x = Math.round(ix + iw / 2 - tw / 2);
-            // 8 px above the icon as it looks now: transformed positions include the magnification
-            const box = actor._delegate.iconBox;
-            const top = box ? box.get_transformed_position()[1] : iy;
-            let y = Math.round(top - th - 8);
-            this._tooltip.set_position(Math.max(0, x), Math.min(this._tooltip.y, y));
+            if (!this._tooltip.visible) return;
+            placeTooltip(this);
+            stopWatchingNeighbours();
+            // one with its own show (the eye) animates itself, and growing it too would cut off its fade-out
+            const own = Object.prototype.hasOwnProperty.call(this, 'show');
+            if (!own && !wasUp && seconds() - tipHiddenAt > TIP_WARM) growTooltip(this);
         } catch (e) {
             // once: this runs on every hover, and a silent catch hid a missing import here before
-            if (!Tooltips.PanelItemTooltip.prototype._lgLogged) {
-                Tooltips.PanelItemTooltip.prototype._lgLogged = true;
+            if (!proto._lgLogged) {
+                proto._lgLogged = true;
                 global.logError('mac-dock-fx: dock tooltip: ' + e);
             }
         }
     };
+    tipHideBefore = Object.prototype.hasOwnProperty.call(proto, 'hide') ? proto.hide : null;
+    const before = tipHideBefore;
+    proto.hide = function() {
+        try {
+            if (tipFollow && tipFollow.tooltip === this) stopFollowing();
+            // Cinnamon also hides tooltips that were never up (on every change of key focus)
+            if (!this._tooltip.is_finalized() && this._tooltip.visible) {
+                endTooltipGrowth();
+                tipHiddenAt = seconds();
+                watchNeighbours(this);
+            }
+        } catch (e) {
+            global.logError('mac-dock-fx: tooltip hide: ' + e);
+        }
+        // looked up each time: Blur Cinnamon hooks Tooltip's hide, before or after us
+        return (before || Tooltips.Tooltip.prototype.hide).call(this);
+    };
 }
 
+function unpatchTooltips() {
+    if (!originalTooltipShow) return;
+    const proto = Tooltips.PanelItemTooltip.prototype;
+    endTooltipGrowth();
+    stopWatchingNeighbours();
+    stopFollowing();
+    proto.show = originalTooltipShow;
+    if (tipHideBefore) proto.hide = tipHideBefore;
+    else delete proto.hide;
+    originalTooltipShow = tipHideBefore = null;
+    tipHiddenAt = -Infinity;
+}

@@ -1,4 +1,4 @@
-// Glass Wallpaper: what draws. One frame-clock ticker shared by everything that moves, a shader
+// Glass Wallpaper: what draws. One frame-clock ticker shared by everything that moves fast, a shader
 // player (the live wallpapers) and a frame player (GIF and video).
 
 const { Clutter, Cogl, Cinnamon, Gio, GLib, GObject, St } = imports.gi;
@@ -97,52 +97,115 @@ function roundEffect(width, height, radius) {
     return fx;
 }
 
-// A live wallpaper (or its small preview). `screenW/H` is the size the scene is composed for,
-// `width/height` what it covers here.
-var ShaderPlayer = class {
-    constructor(parent, id, { width, height, screenW, screenH, day, radius = 0, full = false }) {
-        this.scene = Lib.sceneById(id);
-        this.screenW = screenW;
-        this.screenH = screenH;
-        let scale = full ? 1 : this.scene.scale;
+// One actor that a scene draws itself into, at 1/scale of the size it covers. `zoom` is how much of that
+// the actor makes up for by itself.
+class Canvas {
+    constructor(parent, id, { width, height, screenW, screenH, radius, scale, zoom }) {
+        let w = Math.ceil(width / scale), h = Math.ceil(height / scale);
+        // stretching blends the outermost pixels with nothing: keep those just off the screen
+        let bleed = zoom > 1 ? 1 : 0;
         this.actor = new Clutter.Actor({
-            width: Math.ceil(width / scale), height: Math.ceil(height / scale), scale_x: scale, scale_y: scale,
+            x: -bleed * zoom, y: -bleed * zoom, width: w + 2 * bleed, height: h + 2 * bleed, scale_x: zoom, scale_y: zoom,
             background_color: new Clutter.Color({ red: 0, green: 0, blue: 0, alpha: 255 }),
         });
         parent.add_child(this.actor);
         this.fx = shaderEffect(id);
         this.actor.add_effect(copyEffect());                    // first added = outermost
         this.actor.add_effect(this.fx);
+        this.fx.put('u_res', [screenW, screenH]);
+        this.fx.put('u_px', [screenW / w]);
+        this.fx.put('u_radius', [radius]);
+        this.last = {};
+    }
+    // only what changed; the arrays are reused, so there is no garbage per frame
+    set(uniform, values) {
+        let old = this.last[uniform];
+        if (!old) old = this.last[uniform] = [];
+        else if (old[0] === values[0] && old[1] === values[1]) return;
+        old[0] = values[0];
+        old[1] = values[1];
+        this.fx.put(uniform, values);
+    }
+}
+
+// A live wallpaper (or its small preview). `screenW/H` is the size the scene is composed for,
+// `width/height` what it covers here. With `behind`, a second small canvas goes there for the glass to
+// clone: whatever the glass shows is blurred again each time it changes, so that copy changes less often.
+var ShaderPlayer = class {
+    constructor(parent, id, { width, height, screenW, screenH, day, radius = 0, full = false, behind = null }) {
+        this.scene = Lib.sceneById(id);
+        this.screenW = screenW;
+        this.screenH = screenH;
+        let size = { width, height, screenW, screenH, radius };
+        let scale = full ? 1 : this.scene.scale;
+        this.front = new Canvas(parent, id, Object.assign({ scale, zoom: scale }, size));
+        this.behind = behind ? new Canvas(behind, id, Object.assign({ scale: Lib.GLASS_SCALE, zoom: 1 }, size)) : null;
+        this.actor = this.front.actor;
         this.t = 7;                                             // the same moment as the poster stills
         this.day = this.dayTarget = day;
         this.gaze = [new Lib.Spring('gaze', screenW / 2, 0.2), new Lib.Spring('gaze', screenH / 2, 0.2)];
         this.playing = false;
+        this.frames = 0;                                        // drawn so far, for Status
         this._last = 0;
-        this._tick = now => this._frame(now);
+        this._beat = 0;
+        this._busy = false;
+        this._tick = now => { if (Lib.frameDue(this._last, now, Lib.BUSY_FPS)) this._frame(now); };
         this._one = [0];                                        // reused: no garbage per frame
         this._two = [0, 0];
-        this.fx.put('u_res', [screenW, screenH]);
-        this.fx.put('u_px', [screenW / Math.ceil(width / scale)]);
-        this.fx.put('u_radius', [radius]);
-        this._push();
+        this._push(true);
     }
 
-    _push() {
+    _push(glass) {
+        this._draw(this.front);
+        if (glass && this.behind) this._draw(this.behind);
+    }
+    _draw(canvas) {
         this._one[0] = this.t;
-        this.fx.put('u_time', this._one);
+        canvas.set('u_time', this._one);
         this._one[0] = this.day;
-        this.fx.put('u_day', this._one);
-        this._two[0] = this.gaze[0].x;
-        this._two[1] = this.gaze[1].x;
-        this.fx.put('u_pointer', this._two);
-        this.fx.queue_repaint();
+        canvas.set('u_day', this._one);
+        if (this.scene.pointer) {
+            this._two[0] = this.gaze[0].x;
+            this._two[1] = this.gaze[1].x;
+            canvas.set('u_pointer', this._two);
+        }
+        canvas.fx.queue_repaint();
+    }
+
+    // Slow motion runs on a timeout with a period of a few whole refreshes: the shell wakes up 15 or 20
+    // times a second, where the frame clock would call 60 times. Quick motion (a turning or blinking
+    // eye, dusk and dawn) does use the frame clock.
+    _pace(busy) {
+        if (!this.playing) return;
+        if (busy ? this._busy : this._beat) return;
+        this._stop();
+        this._busy = busy;
+        if (busy) {
+            addTick(this._tick);
+            return;
+        }
+        let id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, Math.round(1000 / this.scene.fps), () => {
+            try { this._frame(GLib.get_monotonic_time()); } catch (e) {
+                global.logError('glass-wallpaper frame: ' + e + '\n' + e.stack);
+                this.playing = false;
+                this._stop();
+            }
+            return this._beat === id ? GLib.SOURCE_CONTINUE : GLib.SOURCE_REMOVE;
+        });
+        this._beat = id;
+    }
+    _stop() {
+        if (this._beat) GLib.source_remove(this._beat);
+        this._beat = 0;
+        if (this._busy) removeTick(this._tick);
+        this._busy = false;
     }
 
     _frame(now) {
-        if (!Lib.frameDue(this._last, now, 30)) return;
         let dt = this._last ? now - this._last : 0;
         this._last = now;
         this.t = Lib.advance(this.t, dt);
+        let busy = this.day !== this.dayTarget;
         if (this.day !== this.dayTarget) {                      // appearance change: 600 ms dawn or dusk
             let step = Math.min(dt, 100000) / 6e5;
             this.day = this.day < this.dayTarget ? Math.min(this.dayTarget, this.day + step)
@@ -153,17 +216,23 @@ var ShaderPlayer = class {
             let [px, py] = Lib.pointerToShader(x, y, this.screenH);
             this.gaze[0].to(px);
             this.gaze[1].to(py);
+            // a small step is not worth a faster clock: 12 pixels of pointer are one of the iris
+            let far = Math.abs(px - this.gaze[0].x) + Math.abs(py - this.gaze[1].x) > 12;
             this.gaze[0].step(dt / 1e6);
             this.gaze[1].step(dt / 1e6);
+            busy = busy || far || Lib.blinking(this.t);
         }
-        this._push();
+        this.frames++;
+        let every = this.day !== this.dayTarget ? 3 : busy ? this.scene.glass * 2 : this.scene.glass;
+        this._push(this.frames % every === 0 || (this._busy && !busy));     // also once when it settles
+        this._pace(busy);
     }
 
     setDay(day) {
         this.dayTarget = day;
         if (!this.playing) {                                    // standing still: change at once, one repaint
             this.day = day;
-            this._push();
+            this._push(true);
         }
     }
 
@@ -171,16 +240,19 @@ var ShaderPlayer = class {
         if (this.playing) return;
         this.playing = true;
         this._last = 0;                                         // the pause does not count as time
-        addTick(this._tick);
+        this._pace(false);
     }
     pause() {
+        if (this.playing) this._push(true);                     // the glass stops at the same moment as the scene
         this.playing = false;
-        removeTick(this._tick);
+        this._stop();
     }
-    free() {}                                                   // about 2 MB of video memory: keep it
+    free() {}                                                   // a few MB of video memory: keep it
     destroy() {
-        this.pause();
-        this.actor.destroy();
+        this.playing = false;
+        this._stop();
+        if (this.behind) this.behind.actor.destroy();
+        this.front.actor.destroy();
     }
 };
 

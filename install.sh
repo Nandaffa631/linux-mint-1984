@@ -7,6 +7,7 @@
 #   ./install.sh --dry-run      only say what would change
 #   ./install.sh --files-only   copy files and build the themes; no dconf, no D-Bus, no running session
 #                               needed. GLASS_HOME=/some/home installs into another home this way.
+#   ./install.sh --blur         also replace another version of Blur Cinnamon with the 2.7.1 in this package
 #
 # It copies whatever is in the folders of this repository; new files there need no change here.
 set -euo pipefail
@@ -15,12 +16,13 @@ export LC_ALL=C.UTF-8
 
 die() { echo "install.sh: $*" >&2; exit 1; }
 
-DRY=0 FILES_ONLY=0
+DRY=0 FILES_ONLY=0 WITH_BLUR=0
 for arg in "$@"; do
     case $arg in
         --dry-run) DRY=1 ;;
         --files-only) FILES_ONLY=1 ;;
-        -h|--help) sed -n '2,11s/^# \{0,1\}//p' "$0"; exit 0 ;;
+        --blur) WITH_BLUR=1 ;;
+        -h|--help) sed -n '2,12s/^# \{0,1\}//p' "$0"; exit 0 ;;
         *) die "unknown option $arg (see --help)" ;;
     esac
 done
@@ -354,6 +356,18 @@ patch_files() {
     done
 }
 
+# Blur Cinnamon 2.7.1 as its author published it (GPL-3.0), already patched, in $TMP/blur. System Settings
+# only has the newest version, which the patch does not fit.
+ADD_BLUR=0                                # 1: this run brings Blur Cinnamon, so it also enables it
+unpack_blur() {
+    local file
+    python3 -I -m zipfile -e "$REPO/third-party/$BLUR_UUID-2.7.1.zip" "$TMP/blur" 2>/dev/null || return 1
+    [ -f "$TMP/blur/$BLUR_UUID/metadata.json" ] || return 1
+    while IFS= read -r file; do
+        case $file in *LICENSE*) ;; *) cp "$1/$file" "$TMP/blur/$BLUR_UUID/${file#"$BLUR_UUID/"}" ;; esac
+    done < <(files_in "$1")
+}
+
 install_patches() {
     if [ -f "$H/$EXT/$DOCK_UUID/6.4/extension.js" ]; then
         patch_files "Centered Cinnamon Dock" $DOCK_UUID 6.4/extension.js "$REPO/extensions/centered-cinnamon-dock-patched.js"
@@ -368,12 +382,23 @@ install_patches() {
 
     local patch=$REPO/extensions/blur-cinnamon-patched file args=()
     [ -d "$patch" ] || return 0
-    local meta=$H/$EXT/$BLUR_UUID/metadata.json
-    if [ ! -f "$meta" ]; then
-        note "Blur Cinnamon is not installed: add it in System Settings > Extensions, then run this again"
-    elif ! grep -qE '"version"[[:space:]]*:[[:space:]]*"2\.7\.1"' "$meta"; then
-        note "Blur Cinnamon is not version 2.7.1, so it was left as it is"
-    else
+    local meta=$H/$EXT/$BLUR_UUID/metadata.json have=none
+    if [ -f "$meta" ]; then
+        have=other
+        grep -qE '"version"[[:space:]]*:[[:space:]]*"2\.7\.1"' "$meta" && have=fits
+    fi
+    if [ $have = none ] || [ $have$WITH_BLUR = other1 ]; then
+        if unpack_blur "$patch"; then
+            mirror "$TMP/blur/$BLUR_UUID" "$EXT/$BLUR_UUID"
+            ADD_BLUR=1
+            [ $DRY = 1 ] || have=fits     # now the usual check and record below; a dry run has nothing to check
+        else
+            note "Blur Cinnamon 2.7.1 could not be unpacked from third-party/, so there is no glass"
+        fi
+    elif [ $have = other ]; then
+        note "Blur Cinnamon is not version 2.7.1, so it was left as it is and the glass is not installed. 2.7.1 is in this package: ./install.sh --blur puts it in place"
+    fi
+    if [ $have = fits ]; then
         while IFS= read -r file; do
             case $file in
                 *LICENSE*) ;;            # the original folder has it already
@@ -515,6 +540,7 @@ enable_extensions() {
     command -v gsettings >/dev/null && gsettings writable org.cinnamon enabled-extensions >/dev/null 2>&1 ||
         { note "Cinnamon settings not found: enable the extensions yourself"; return 0; }
     local ours=() dir current result new added
+    [ $ADD_BLUR = 0 ] || ours+=("$BLUR_UUID")
     for dir in "$REPO"/extensions/*@*/; do
         [ -f "${dir}extension.js" ] && ours+=("$(basename "$dir")")
     done
@@ -527,7 +553,9 @@ blur, wall = 'BlurCinnamon@klangman', 'glass-wallpaper@liquid-glass'
 for uuid in sys.argv[2:]:
     if uuid not in result:
         added.append(uuid)
-        if uuid == wall and blur in result:
+        if uuid == blur:
+            result.insert(0, uuid)
+        elif uuid == wall and blur in result:
             result.insert(result.index(blur) + 1, uuid)
         else:
             result.append(uuid)
@@ -594,6 +622,11 @@ retire_autostart                          # last: it depends on what got enabled
 if [ $CHANGES -gt 0 ] && [ $DRY = 0 ] && [ $OTHER_HOME = 0 ]; then
     [ -f "$H/.local/share/icons/hicolor/icon-theme.cache" ] &&
         gtk-update-icon-cache -f -t "$H/.local/share/icons/hicolor" >/dev/null 2>&1 || true
+fi
+
+# A fresh account only gets ~/.local/bin into PATH at the next login, because the folder did not exist before
+if [ $OTHER_HOME = 0 ] && [[ ":$PATH:" != *":$H/$BIN:"* ]]; then
+    note "~/$BIN is not in your PATH yet: log out and in once, or write ~/$BIN/glass-appearance and so on"
 fi
 
 [ ${#NOTES[@]} -eq 0 ] || printf 'note: %s\n' "${NOTES[@]}" | awk '!seen[$0]++'

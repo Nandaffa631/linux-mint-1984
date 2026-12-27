@@ -89,7 +89,7 @@ class StandBy(Gtk.Application):
         view.load_uri(GLib.filename_to_uri(HTML) + '#' + params)
         self.view = view
         # live data for the Widgets face: now playing (MPRIS), CPU, RAM, GPU temperature
-        GLib.timeout_add(900, self.push_data)
+        GLib.timeout_add(900, self.first_push)
         GLib.timeout_add_seconds(2, self.push_data)
 
         win = Gtk.ApplicationWindow(application=self, title='StandBy')
@@ -160,6 +160,11 @@ class StandBy(Gtk.Application):
         except Exception:
             pass
         return True
+
+    def first_push(self):
+        """Fill the Widgets face early, once: push_data says True, which would repeat this timer too."""
+        self.push_data()
+        return GLib.SOURCE_REMOVE
 
     def now_playing(self):
         try:

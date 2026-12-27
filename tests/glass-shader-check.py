@@ -7,7 +7,7 @@ import ctypes as C, os, random, sys, zipfile
 from ctypes import c_int, c_uint, c_void_p, c_char_p, c_float
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-with zipfile.ZipFile(os.path.join(ROOT, 'downloads', 'BlurCinnamon@klangman-2.7.1.zip')) as z:
+with zipfile.ZipFile(os.path.join(ROOT, 'third-party', 'BlurCinnamon@klangman-2.7.1.zip')) as z:
     original = z.read('BlurCinnamon@klangman/6.0/refraction.glsl').decode()
 with open(os.path.join(ROOT, 'extensions/blur-cinnamon-patched/6.0/refraction.glsl')) as f:
     patched = f.read()

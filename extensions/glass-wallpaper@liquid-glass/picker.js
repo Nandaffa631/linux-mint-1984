@@ -13,9 +13,28 @@ const TW = 208, TH = 117;                   // thumbnails, 16:9
 const GAP = 14;
 const CELL = TW + 8;                        // the thumbnail and its selection ring
 const UNDO_MS = 8000;
+const OPEN_MS = 160, CLOSE_MS = 120;
+const CLOSE_LIMIT_MS = 500;                 // the sheet goes by then even if no frame reaches the ticker
 // GTK patterns are case-sensitive and cameras write .MP4, .MOV or .HEIC
 const EXTS = 'jpg jpeg png webp bmp tif tiff gif heic heif avif svg mp4 webm mkv mov m4v avi'.split(' ');
 const FILTER = 'Pictures and videos | ' + EXTS.concat(EXTS.map(e => e.toUpperCase())).map(e => '*.' + e).join(' ');
+
+// A fade on the same frame clock as the springs: time is summed from delivered frames, at most 1/30 s
+// each, so a frame that comes late (the glass being set up, thumbnails landing) does not end it early.
+var Tween = class {
+    constructor(ms, ease) {
+        this.secs = ms / 1000; this.ease = ease; this.t = 0; this.x = 0;
+    }
+
+    step(dt) {
+        this.t += Math.min(Math.max(dt, 0), 1 / 30);
+        let p = Math.min(1, this.t / this.secs);
+        this.x = this.ease(p);
+        return p < 1;
+    }
+};
+const easeOut = p => 1 - Math.pow(1 - p, 3);
+const easeIn = p => p * p;
 
 var Picker = class {
     constructor(ctl, onClosed) {
@@ -29,6 +48,8 @@ var Picker = class {
         this._sigs = [];
         this._drop = null;
         this._undoId = 0;
+        this._closeId = 0;
+        this._shown = new Set();            // thumbnails on screen: a rebuilt row does not fade them again
         this._last = 0;
         this._tick = now => this._animate(now);
     }
@@ -75,8 +96,9 @@ var Picker = class {
         let [x, y] = this._position();
         menu.actor.set_position(x, y + 36);
         menu.actor.opacity = 0;
-        this._spring('menuOpen', y + 36, y, 0.2, v => menu.actor.set_y(Math.round(v)), () => { menu.animating = false; });
-        menu.actor.ease({ opacity: 255, duration: 140, mode: Clutter.AnimationMode.EASE_OUT_QUAD });
+        this._spring('menuOpen', y + 36, y, 0.2, v => menu.actor.set_y(Math.round(v)), () => { menu.animating = false; },
+            menu.actor);
+        this._tween(menu.actor, OPEN_MS, easeOut, v => { menu.actor.opacity = Math.round(255 * v); });
         this.tiles.forEach((t, i) => {
             if (i > 7) return;
             t.button.translation_y = 14 + i * 5;
@@ -115,6 +137,9 @@ var Picker = class {
         for (let s of this.springs)
             if (this.tiles.some(t => s.key === t.button || s.key === t.frame)) this.springs.delete(s);
         this.tiles = [];                    // hover signals fired while destroying are ignored
+        // one that left the row fades in again if it comes back
+        let kept = new Set(items.map(e => this._thumbKey(e)));
+        for (let key of this._shown) if (!kept.has(key)) this._shown.delete(key);
         this.view.destroy_all_children();
         this.row = new St.BoxLayout({ style: `spacing: ${GAP}px; padding: 4px 0px;` });
         this.view.add_child(this.row);
@@ -190,6 +215,10 @@ var Picker = class {
         return tile;
     }
 
+    _thumbKey(entry) {
+        return JSON.stringify([entry.id, entry.thumb]);
+    }
+
     _load(tile) {
         let path = tile.entry.thumb;
         if (!GLib.file_test(path, GLib.FileTest.EXISTS)) path = tile.entry.path;
@@ -198,6 +227,14 @@ var Picker = class {
             if (this.closed || !actor || !this.tiles.includes(tile)) return;
             actor.set_size(TW, TH);
             tile.picture.insert_child_at_index(actor, 0);
+            let key = this._thumbKey(tile.entry);
+            if (this._shown.has(key)) {
+                actor.opacity = 255;
+                return;
+            }
+            this._shown.add(key);
+            // keyed by the frame: _fill drops it with the tile
+            this._tween(tile.frame, OPEN_MS, easeOut, v => { actor.opacity = Math.round(255 * v); });
         });
     }
 
@@ -374,8 +411,15 @@ var Picker = class {
     }
 
     // ---- springs on the shared ticker --------------------------------------------------------------------------------
+    // with animations switched off it is at `to` at once, like a fade
     _spring(preset, from, to, eps, apply, done, key) {
         let old = key && [...this.springs].find(s => s.key === key && s.preset === preset);
+        if (!this.ctl.iface.get_boolean('enable-animations')) {
+            if (old) this.springs.delete(old);
+            apply(to);
+            if (done) done();
+            return;
+        }
         if (old) {                              // retarget: the velocity carries over
             old.spring.to(to);
             old.apply = apply;
@@ -384,11 +428,27 @@ var Picker = class {
             spring.to(to);
             this.springs.add({ spring, preset, apply, done, key });
         }
-        if (!this._running) {
-            this._running = true;
-            this._last = 0;
-            Players.addTick(this._tick);
+        this._start();
+    }
+
+    // 0 to 1 in `ms`; with animations switched off it is there at once
+    _tween(key, ms, ease, apply, done) {
+        for (let s of this.springs) if (s.key === key && s.preset === 'fade') this.springs.delete(s);
+        if (!this.ctl.iface.get_boolean('enable-animations')) {
+            apply(1);
+            if (done) done();
+            return;
         }
+        apply(0);
+        this.springs.add({ spring: new Tween(ms, ease), preset: 'fade', apply, done, key });
+        this._start();
+    }
+
+    _start() {
+        if (this._running) return;
+        this._running = true;
+        this._last = 0;
+        Players.addTick(this._tick);
     }
 
     _animate(now) {
@@ -460,11 +520,20 @@ var Picker = class {
         this.closing = true;
         let a = this.menu.actor;
         this.menu.animating = true;
-        a.ease({
-            opacity: 0, y: a.y + 16, duration: 140, mode: Clutter.AnimationMode.EASE_IN_QUAD,
-            onStopped: () => this.destroy(),
-        });
+        // the opening must not go on writing to the sheet while it leaves
+        for (let s of this.springs) if (s.key === a) this.springs.delete(s);
+        let y = a.y, opacity = a.opacity;
         this.onClosed();
+        // the ticker can stop under us (extension switched off mid-fade); armed first, so destroy() removes it
+        this._closeId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, CLOSE_LIMIT_MS, () => {
+            this._closeId = 0;
+            this.destroy();
+            return GLib.SOURCE_REMOVE;
+        });
+        this._tween(a, CLOSE_MS, easeIn, v => {
+            a.opacity = Math.round(opacity * (1 - v));
+            a.set_y(Math.round(y + 16 * v));
+        }, () => this.destroy());
     }
 
     destroy() {
@@ -474,6 +543,8 @@ var Picker = class {
         this._sigs.forEach(([o, id]) => o.disconnect(id));
         this._sigs = [];
         if (this._undoId) GLib.source_remove(this._undoId);
+        if (this._closeId) GLib.source_remove(this._closeId);
+        this._closeId = 0;
         if (this._dropLater) GLib.source_remove(this._dropLater);
         if (this._drop) {
             try { this._drop.get_stdin_pipe().close(null); } catch (e) {}

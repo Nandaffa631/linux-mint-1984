@@ -1,5 +1,6 @@
-// The dock: magnification on a critically damped spring, press with a ripple in the glass, launch hop,
-// sharp icons and running-app dots. Only visual transforms of the window-list icons, never their layout.
+// The dock: one wave of magnification that follows the pointer on critically damped springs, press
+// with a ripple in the glass, launch hop, sharp icons and running-app dots. Only visual transforms of
+// the window-list icons, never their layout.
 const AppletManager = imports.ui.appletManager;
 const Clutter = imports.gi.Clutter;
 const GLib = imports.gi.GLib;
@@ -17,6 +18,8 @@ const HOP_HEIGHT = 0.4;      // of the icon
 const HOP_SECONDS = 0.38;
 const RESTITUTION = 0.36;    // the small last rebound
 const MAX_HOPS = 3;          // while waiting for the window
+const MAX_FLOAT = 40;        // px between a floating dock and the screen edge
+const CARRY = 0.5;           // of an icon width: pointer travel per frame that the wave takes over at once
 
 var Dock = class {
     constructor(ticker, sway) {
@@ -24,17 +27,24 @@ var Dock = class {
         this._sway = sway;
         this.applet = null;
         this._ids = [];               // [object, signal id]
-        this._items = new Map();      // item actor -> {grow, press, x, w, h}
+        this._items = new Map();      // item actor -> {press, x, w, h}
         this._row = null;             // last good geometry of the icon row
         this._sharpened = new Set();  // icons loaded at high resolution
         this._hops = new Set();       // jobs of running launch hops
         this._layer = null;           // chrome layer for the running dots
+        this._strip = null;           // the float under the dock, where the dock itself gets no events
+        this._stripItem = null;
         this._dots = new Map();
         this._findId = 0;
         this._syncLaterId = 0;
         this._proto = null;
         this._animate = null;
         this._hovering = false;
+        // the whole swell is these two: where the pointer is, and how far the wave has risen (0..1)
+        this._at = new Spring('track', 0, 0.1);
+        this._rise = new Spring('influence', 0, 0.001);
+        this._pointerX = 0;           // at the last step inside
+        this._wave = 0;               // middle of the wave on the resting row; stays put while it sinks
         this._pressed = null;
         this._job = {};               // ticker key
         this.onAttached = () => {};
@@ -104,6 +114,13 @@ var Dock = class {
         this._layer = new St.Widget({ reactive: false });
         Main.layoutManager.addChrome(this._layer,
             { visibleInFullscreen: false, affectsInputRegion: false, affectsStruts: false });
+        // The float under the dock belongs to its icons: a pointer thrown to the screen edge works
+        this._strip = new St.Widget({ reactive: true, visible: false });
+        Main.layoutManager.addChrome(this._strip,
+            { visibleInFullscreen: false, affectsInputRegion: true, affectsStruts: false });
+        for (const name of ['enter-event', 'motion-event', 'leave-event']) this._strip.connect(name, wake);
+        this._strip.connect('button-press-event', (a, event) => this._stripPress(event));
+        this._strip.connect('button-release-event', (a, event) => this._stripRelease(event));
         this._queueSync();
         this.onAttached();
     }
@@ -116,11 +133,12 @@ var Dock = class {
         if (this._syncLaterId) { Meta.later_remove(this._syncLaterId); this._syncLaterId = 0; }
         if (this._proto) this._proto.animate = this._animate;
         this._proto = this._animate = null;
-        if (this._layer) {
-            Main.layoutManager.removeChrome(this._layer);
-            this._layer.destroy();
-            this._layer = null;
+        for (const actor of [this._layer, this._strip]) {
+            if (!actor) continue;
+            Main.layoutManager.removeChrome(actor);
+            actor.destroy();
         }
+        this._layer = this._strip = this._stripItem = null;
         this._dots.clear();
         this.applet = null;
     }
@@ -132,7 +150,11 @@ var Dock = class {
                 if (child._delegate && child._delegate.groupState && child.visible) items.push(child);
             }
         }
-        return items.sort((p, q) => p.x - q.x);
+        // An icon that waits for its layout says x = 0, and every change of hover makes the icon left and
+        // the one entered wait. Go by where such an icon last stood: taken for the first of the row, it
+        // threw all the others sideways for a frame each time the pointer went from one icon to the next.
+        const at = item => (item.has_allocation() || !this._items.has(item) ? item.x : this._items.get(item).x);
+        return items.sort((p, q) => at(p) - at(q));
     }
 
     // ---- one look per burst of changes, just before the redraw ----
@@ -143,10 +165,53 @@ var Dock = class {
             if (this.applet) {
                 this._sharpen();
                 this._syncDots();
+                this._placeStrip();
                 if (this._hovering) this._wake();   // a click elsewhere may have left the pointer behind
             }
             return false;
         });
+    }
+
+    // ---- the float under the dock ----
+    // Only under a floating bottom dock that is fully there: a sinking one gives the edge back
+    _placeStrip() {
+        const panel = this.applet.panel, dock = panel.actor, monitor = panel.monitor;
+        const [x, y] = dock.get_transformed_position();
+        const top = Math.round(y + dock.height), gap = monitor.y + monitor.height - top;
+        const wanted = panel.panelPosition === 1 && gap > 0 && gap <= MAX_FLOAT &&
+            dock.visible && dock.scale_x > 0.01 && dock.opacity === 255;
+        if (wanted) {
+            this._strip.set_position(Math.round(x), top);
+            this._strip.set_size(Math.round(dock.width), gap);
+            if (!this._strip.visible) this._wake();   // the dock just came up: the pointer may be waiting there
+        }
+        this._strip.visible = wanted;
+    }
+
+    _itemAtX(x) {
+        return this._itemActors(this.applet).find(item => {
+            const [left] = item.get_transformed_position(), [width] = item.get_transformed_size();
+            return x >= left - 1 && x < left + width + 1;
+        }) || null;
+    }
+
+    // A click in the float goes to the icon above it
+    _stripPress(event) {
+        const item = this._itemAtX(event.get_coords()[0]);
+        if (!item) return Clutter.EVENT_PROPAGATE;
+        this._press(item, event);
+        this._stripItem = item;
+        item._delegate.onAppButtonPress(item, event);
+        return Clutter.EVENT_STOP;
+    }
+
+    _stripRelease(event) {
+        const item = this._stripItem;
+        this._stripItem = null;
+        this._release();
+        if (!item || !this._itemActors(this.applet).includes(item)) return Clutter.EVENT_PROPAGATE;
+        item._delegate.onAppButtonRelease(item, event);
+        return Clutter.EVENT_STOP;
     }
 
     // ---- running-app dots (in their own layer: the window list lays out every child it has) ----
@@ -173,7 +238,9 @@ var Dock = class {
             }
             const [ix] = item.get_transformed_position();
             const [iw] = item.get_transformed_size();
-            dot.set_position(Math.round(ix + iw / 2 - 2.5), Math.round(py + ph - 6));
+            // a translation keeps the dot on its icon between pixels, and lays nothing out again
+            dot.translation_x = ix + iw / 2 - 2.5;
+            dot.translation_y = Math.round(py + ph - 6);
         }
         for (const [item, dot] of this._dots) {
             if (!alive.has(item)) {
@@ -220,7 +287,7 @@ var Dock = class {
     _state(item) {
         let s = this._items.get(item);
         if (!s) {
-            s = { grow: new Spring('magnify', 1, 0.001), press: new Spring('press', 1, 0.001), x: 0, w: 1, h: 1 };
+            s = { press: new Spring('press', 1, 0.001), x: 0, w: 1, h: 1 };
             this._items.set(item, s);
         }
         return s;
@@ -237,17 +304,20 @@ var Dock = class {
         const type = event.type();
         if (type === Clutter.EventType.BUTTON_PRESS) {
             const item = this._itemAt(event.get_source());
-            if (item) {
-                this._pressed = item;
-                this._state(item).press.to(PRESS_SCALE);
-                const [x, y] = event.get_coords();
-                this._sway.kick(this.applet.panel.actor, { x, y, amplitude: 4, bendY: 40, hang: [0, -1] });
-                this._wake();
-            }
+            if (item) this._press(item, event);
         } else if (type === Clutter.EventType.BUTTON_RELEASE) {
             this._release();
         }
         return Clutter.EVENT_PROPAGATE;
+    }
+
+    _press(item, event) {
+        this._pressed = item;
+        this._stripItem = null;
+        this._state(item).press.to(PRESS_SCALE);
+        const [x, y] = event.get_coords();
+        this._sway.kick(this.applet.panel.actor, { x, y, amplitude: 4, bendY: 40, hang: [0, -1] });
+        this._wake();
     }
 
     _release() {
@@ -282,22 +352,48 @@ var Dock = class {
 
         const { wx, wy, pw, ph } = this._row;
         const w = geom[0].w, h = geom[0].h;
-        // no swell while the dock itself rises or sinks: the moving row would cross a resting pointer
-        const dock = this.applet.panel.actor;
-        const moving = !!dock.get_transition('y') || dock.opacity < 255;
+        // No swell until a rising dock is fully there. Its last small bounce may overlap the swell, because
+        // below the pill the area ends at the screen edge, which does not move with the bounce.
+        const dock = this.applet.panel.actor, strip = this._strip;
+        const moving = dock.opacity < 255;
+        const bottom = strip.visible ? strip.y + strip.height : wy + ph + 10;
         const inside = !moving && !(dragging && !this._pressed) &&
             px >= wx - w && px <= wx + pw + w &&
-            py >= wy - h * (MAX_SCALE - 1) - 6 && py <= wy + ph + 10;
-        if (inside && !this._hovering)
+            py >= wy - h * (MAX_SCALE - 1) - 6 && py <= bottom;
+        const entered = inside && !this._hovering;
+        if (entered)
             this._sway.kick(dock, { x: px, y: py, amplitude: 4, bendY: -50, hang: [0, -1] });
-        this._hovering = inside;
 
         let busy = moving && dock.opacity > 0;
-        const scales = geom.map((s, i) => {
-            s.grow.to(inside ? Maths.magnifyScale(px - (wx + s.x + s.w / 2), REACH * s.w, MAX_SCALE) : 1);
-            if (s.grow.step(dt)) busy = true;
-            return s.grow.x;
-        });
+        // an icon added a moment ago has no size yet: it takes no part in the wave
+        const sized = geom.filter(s => s.w > 1);
+        const width = Math.max(1, ...sized.map(s => s.w)), reach = REACH * width;
+        const first = sized.length ? sized[0].x + sized[0].w / 2 : 0;
+        const last = sized.length ? sized[sized.length - 1].x + sized[sized.length - 1].w / 2 : 0;
+        const rise = this._rise;
+        if (entered) {
+            // A wave at rest rises in place. One still sinking glides on from where it is drawn now.
+            const gain = rise.x * (MAX_SCALE - 1);
+            this._at.set(rise.x === 0 ? px
+                : wx + this._wave - gain * Maths.centreShift(this._wave, first, last, width, reach));
+        } else if (inside) {
+            // The spring alone would trail a gliding pointer by 40 ms, half an icon at speed. So the
+            // wave is carried along, and the spring only closes what is left: a leap or a way back in.
+            const travel = px - this._pointerX, most = CARRY * width;
+            this._at.x += Math.max(-most, Math.min(most, travel));
+            if (travel) busy = true;   // still gliding: keep the frame clock instead of restarting it
+        }
+        rise.to(inside ? 1 : 0);
+        if (rise.step(dt)) busy = true;
+        const gain = rise.x * (MAX_SCALE - 1);
+        if (inside) {
+            this._pointerX = px;
+            this._at.to(px);
+            if (this._at.step(dt)) busy = true;
+            this._wave = Maths.solvePointer(this._at.x - wx, gain, first, last, width, reach);
+        }
+        this._hovering = inside;
+        const scales = geom.map(s => s.w > 1 ? 1 + gain * Maths.falloff(s.x + s.w / 2 - this._wave, reach) : 1);
         const shifts = Maths.spreadShifts(scales, geom.map(s => s.w));
         items.forEach((item, i) => {
             const s = geom[i];
@@ -309,8 +405,10 @@ var Dock = class {
         this._syncDots();
         // At rest under a still pointer nothing ticks; the next motion event wakes us. Not while a button
         // is held: dragging an icon out hands every event to the drag, so nothing would tell the dock to
-        // drop its swell.
-        return busy || !!this._pressed;
+        // drop its swell. And not above the pill or beside the row: the swell reaches there, events do not.
+        const over = (x, y, width, height) => px >= x && px < x + width && py >= y && py < y + height;
+        const heard = over(wx, wy, pw, ph) || (strip.visible && over(strip.x, strip.y, strip.width, strip.height));
+        return busy || !!this._pressed || (inside && !heard);
     }
 
     _reset() {
@@ -320,6 +418,8 @@ var Dock = class {
             item.translation_x = 0;
         }
         this._items.clear();
+        this._rise.set(0);
+        this._hovering = false;
         this._row = null;
         this._pressed = null;
     }

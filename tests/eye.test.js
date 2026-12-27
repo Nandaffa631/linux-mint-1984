@@ -317,5 +317,28 @@ test('minitrue: 7% of ordinary blinks become a happy pop, without a lid jump', (
     print(`     ${pops} pops in ${pops + blinks} blinks = ${(ratio * 100).toFixed(1)}%`);
 });
 
+// An eye on glass: every drawing makes the glass beside it blur again.
+test('a calm eye draws every second frame while the pointer is far, and misses nothing', () => {
+    let b = brain(), drawn = '', lids = '', skipped = 0, draws = 0, frames = 0, last = '', late = 0;
+    drive(b, 4, t => { let x = Math.min(t, 2) * 400; return { x, y: 760, dx: x - 700, dy: 650 }; }, (t, r) => {
+        let key = b.key(), now = key.split(',').slice(3).join();
+        frames++;
+        if (key !== drawn && Host.drawDue({ calm: true, distance: 700, moving: r.moving, sameLids: now === lids, skipped })) {
+            drawn = key; lids = now; skipped = 0; draws++;
+        } else {
+            skipped++;
+        }
+        if (now !== lids) late++;
+        if (!r.moving) check(drawn === key, 'it rests on an old picture');
+        last = key;
+    });
+    check(drawn === last, 'the last step is drawn');
+    check(late === 0, 'a lid waited ' + late + ' times');
+    check(draws < frames * 0.6, `${draws} drawings in ${frames} frames`);
+    let due = o => Host.drawDue(Object.assign({ calm: true, distance: 700, moving: true, sameLids: true, skipped: 0 }, o));
+    check(!due({}) && due({ skipped: 1 }), 'every second frame');
+    check(due({ distance: 60 }) && due({ calm: false }), 'near, or not on glass: every frame');
+});
+
 print(`${count - failed}/${count} passed`);
 if (failed) System.exit(1);

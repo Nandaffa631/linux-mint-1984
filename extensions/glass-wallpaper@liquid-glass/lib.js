@@ -1,11 +1,15 @@
 // Glass Wallpaper: the parts with no shell imports, so tests/wallpaper.test.js can run them with cjs.
 
-// The scenes shipped with the extension, best first. `scale` 2 renders at half resolution.
+// The scenes shipped with the extension, best first. `scale` 2 renders at half resolution. `fps` is what
+// their slow motion needs (a whole number of 60 Hz refreshes, so it stays even); `glass`: every how many
+// of those frames the blurred copy behind the glass follows, because blurring it is the expensive part.
 var SCENES = [
-    { id: 'searchlights', title: 'Searchlights', scale: 1 },     // full size: the skyline has fine edges
-    { id: 'iris', title: 'The eye', scale: 1, pointer: true },   // full size: lashes and iris fibres
-    { id: 'smoke', title: 'Smoke', scale: 2 },
+    { id: 'searchlights', title: 'Searchlights', scale: 1, fps: 20, glass: 3 },     // full size: the skyline has fine edges
+    { id: 'iris', title: 'The eye', scale: 1, fps: 15, glass: 4, pointer: true },   // full size: lashes and iris fibres
+    { id: 'smoke', title: 'Smoke', scale: 2, fps: 20, glass: 3 },
 ];
+var BUSY_FPS = 30;                // while the eye turns or blinks, and at dusk and dawn
+var GLASS_SCALE = 4;              // the copy behind the glass is drawn at a quarter of the size
 var LOOP = 1200;                  // seconds; must match LOOP in shaders/common.glsl
 var FADE_MS = 300;                // cross-fade between wallpapers
 var FREE_AFTER_S = 45;            // paused this long: the video decoder is ended
@@ -44,12 +48,43 @@ function pictureAction({ uri, state, slideshow, libPrefix, exists }) {
     return 'adopt';
 }
 
+// What is left of `area` that none of the rectangles covers, in square pixels.
+function uncovered(area, rects) {
+    let left = [area];
+    for (let r of rects) {
+        let next = [];
+        for (let a of left) {
+            let x1 = Math.max(a.x, r.x), y1 = Math.max(a.y, r.y);
+            let x2 = Math.min(a.x + a.width, r.x + r.width), y2 = Math.min(a.y + a.height, r.y + r.height);
+            if (x1 >= x2 || y1 >= y2) {
+                next.push(a);
+                continue;
+            }
+            if (y1 > a.y) next.push({ x: a.x, y: a.y, width: a.width, height: y1 - a.y });
+            if (y2 < a.y + a.height) next.push({ x: a.x, y: y2, width: a.width, height: a.y + a.height - y2 });
+            if (x1 > a.x) next.push({ x: a.x, y: y1, width: x1 - a.x, height: y2 - y1 });
+            if (x2 < a.x + a.width) next.push({ x: x2, y: y1, width: a.x + a.width - x2, height: y2 - y1 });
+        }
+        left = next;
+    }
+    return left.reduce((sum, a) => sum + a.width * a.height, 0);
+}
+
+// Is the wallpaper out of sight? Something is full screen, or on every monitor a window is maximised or
+// the windows together (two tiled halves, say) hide the work area but for a sliver.
+// windows: {x, y, width, height, monitor, fullscreen, maximized}; areas: the work area of each monitor.
+function outOfSight(windows, areas) {
+    if (windows.some(w => w.fullscreen)) return true;
+    return areas.length > 0 && areas.every((a, i) => windows.some(w => w.maximized && w.monitor === i)
+        || uncovered(a, windows) <= 0.03 * a.width * a.height);
+}
+
 // Why a live wallpaper must stand still now, or null.
 function pauseReason({ paused, gaming, locked, covered, reducedMotion }) {
     if (paused) return 'paused by you';
     if (locked) return 'screen locked';
     if (gaming) return 'Gaming Mode';
-    if (covered) return 'a maximised or full-screen window covers it';
+    if (covered) return 'windows cover it';
     if (reducedMotion) return 'animations are switched off';
     return null;
 }
@@ -74,6 +109,12 @@ function frameDue(lastUs, nowUs, fps) {
 // Time of a shader: advances only while it plays, so it carries on where it stopped.
 function advance(t, dtUs) {
     return (t + Math.min(Math.max(dtUs, 0), 100000) / 1e6) % LOOP;
+}
+
+// Is the eye blinking at this time, or about to? The same two clocks as openness() in shaders/iris.glsl,
+// with a tenth of a second of warning so the first frame of a blink is not missed.
+function blinking(t) {
+    return (t + 4.1) % 12 < 0.44 || (t + 71.1) % 80 < 0.44;
 }
 
 // Where the iris looks: the pointer in shader coordinates (y up).

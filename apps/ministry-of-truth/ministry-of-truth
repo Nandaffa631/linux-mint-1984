@@ -17,6 +17,7 @@ model stays loaded for a few minutes after the first request.
 """
 import argparse
 import json
+import math
 import os
 import re
 import shutil
@@ -135,6 +136,90 @@ COMPLEX_RE = [re.compile(p, re.I) for p in COMPLEX_PATTERNS]
 QUESTION_RE = re.compile(r'\b(cara|gimana|bagaimana|jelaskan|apa itu|kenapa|mengapa|tips|rekomendasi|contoh)\b', re.I)
 EXPLICIT_RE = re.compile(r'\b(tolong|please|bantu|kerjakan|langsung)\b', re.I)
 
+# ---- motion ----
+# The window's own open and close belong to the shell (an undecorated toplevel is still a normal window,
+# so Cinnamon animates it), and the glass sits behind the whole window: nothing here fades or moves it.
+ARRIVE_S = 0.20             # the answer and the buttons
+SPINNER_S = 0.16
+STAGGER_S = 0.025           # between neighbouring buttons
+RISE_PX = 6
+BUTTON_RISE_PX = 3          # GTK clips to the widget: a longer rise visibly cuts a button's lower edge
+MAX_FRAME_S = 1 / 30        # a late frame must not make anything jump
+ANSWER_MAX = 230            # the answer scrolls beyond this
+ANSWER_STEP_LINES = 3       # every new window height makes the glass allocate again, so grow in blocks
+
+
+def ease_out(x):
+    """cubic-bezier(0.22, 1, 0.36, 1), the curve of everything that enters."""
+    if x <= 0:
+        return 0.0
+    if x >= 1:
+        return 1.0
+    lo, hi = 0.0, 1.0
+    for _ in range(24):
+        t = (lo + hi) / 2
+        if 3 * t * (1 - t) * ((1 - t) * 0.22 + t * 0.36) + t ** 3 < x:
+            lo = t
+        else:
+            hi = t
+    t = (lo + hi) / 2
+    return 3 * t * (1 - t) + t ** 3             # both y control points are 1
+
+
+class Arrivals:
+    """Timeline of the things fading and rising into place. Time is summed from delivered frames."""
+
+    def __init__(self):
+        self.items = {}      # key -> [seconds since added, delay, duration, pixels to rise]
+        self.last = None     # frame time in microseconds, None while nothing moves
+
+    def add(self, key, duration, delay=0.0, rise=RISE_PX):
+        self.items[key] = [0.0, delay, duration, rise]
+
+    def drop(self, key):
+        self.items.pop(key, None)
+        if not self.items:
+            self.last = None
+
+    def clear(self):
+        self.items = {}
+        self.last = None
+
+    def value(self, key):
+        """(opacity, pixels still to rise)"""
+        if key not in self.items:
+            return 1.0, 0.0
+        elapsed, delay, duration, rise = self.items[key]
+        e = ease_out((elapsed - delay) / duration)
+        return e, (1 - e) * rise
+
+    def tick(self, now):
+        """Advance to frame time `now`; returns every key that changed, the finished ones included."""
+        dt = 0.0 if self.last is None else min(max(now - self.last, 0) / 1e6, MAX_FRAME_S)
+        self.last = now
+        keys = list(self.items)
+        for key in keys:
+            item = self.items[key]
+            item[0] += dt
+            if item[0] >= item[1] + item[2] - 1e-9:
+                self.drop(key)
+        return keys
+
+
+def answer_height(natural, line, current=0):
+    """Height of the bar's answer area: whole blocks of lines, never shrinking while an answer grows."""
+    step = max(1, line) * ANSWER_STEP_LINES
+    height = max(1, math.ceil(natural / step)) * step
+    if height + step / 2 >= ANSWER_MAX:      # no last step of a few pixels
+        height = ANSWER_MAX
+    return max(height, current)
+
+
+def bar_position(x, y, width, bar_width):
+    """Top centre of the monitor."""
+    return x + max(0, (width - bar_width) // 2), y + 56
+
+
 CSS = b"""
 #ministry-bar, #ministry-full { background: transparent; }
 /* The compositor's glass is the whole surface: no tint, rim or shadow of our own, which would
@@ -157,6 +242,14 @@ CSS = b"""
   font-size: 12pt;
 }
 .minitrue-entry:focus { border-color: rgba(10, 132, 255, 0.90); }
+/* Colour only (a theme may say "all"): 80 ms towards hover, press or focus, 60 ms back. */
+.minitrue-entry, .minitrue-btn {
+  transition: background-color 60ms ease, border-color 60ms ease, color 60ms ease;
+}
+.minitrue-entry:focus, .minitrue-btn:hover, .minitrue-btn:active {
+  transition: background-color 80ms cubic-bezier(0.22, 1, 0.36, 1),
+              border-color 80ms cubic-bezier(0.22, 1, 0.36, 1), color 80ms cubic-bezier(0.22, 1, 0.36, 1);
+}
 .minitrue-answer { font-size: 10.5pt; }
 .minitrue-btn {
   background: rgba(0, 0, 0, 0.22);
@@ -362,6 +455,11 @@ class Ministry(Gtk.Application):
         self.full_entry = None
         self.full_scroll = None
         self.light = False
+        self.motion = Arrivals()
+        self._tick_id = 0
+        self._answer_h = 0             # reserved height of the bar's answer area
+        self._answer_in = False        # the answer and the buttons arrive once per question
+        self._actions_in = False
         self._install_css()
 
     def do_shutdown(self):
@@ -402,6 +500,7 @@ class Ministry(Gtk.Application):
             if not self.bar:
                 self._make_bar()
             self._bar_shown_at = time.time()
+            self._place_bar()      # before it is mapped, so it never shows up elsewhere and jumps
             self.bar.present()
             self.bar_entry.grab_focus()
             GLib.idle_add(self._place_bar)
@@ -441,13 +540,13 @@ class Ministry(Gtk.Application):
             buf.create_tag('assistant')
 
     def _place_bar(self):
-        if not self.bar or not self.bar.get_visible():
+        if not self.bar:
             return False
         display = Gdk.Display.get_default()
         monitor = display.get_primary_monitor() or display.get_monitor(0)
         geo = monitor.get_geometry()
         w, h = self.bar.get_size()
-        self.bar.move(geo.x + max(0, (geo.width - w) // 2), geo.y + 56)
+        self.bar.move(*bar_position(geo.x, geo.y, geo.width, w))
         return False
 
     def _make_bar(self):
@@ -472,6 +571,10 @@ class Ministry(Gtk.Application):
         model.get_style_context().add_class('minitrue-model')
         head.pack_start(title, False, False, 0)
         head.pack_start(model, False, False, 0)
+        # in the title row it costs no height: the window does not move when it comes and goes
+        self.bar_spinner = Gtk.Spinner()
+        self.bar_spinner.set_no_show_all(True)
+        head.pack_start(self.bar_spinner, False, False, 0)
         head.pack_end(self._btn('×', self._close_bar), False, False, 0)
         head.pack_end(self._btn('Full', lambda: self.show_window('full')), False, False, 0)
         panel.pack_start(head, False, False, 0)
@@ -482,20 +585,17 @@ class Ministry(Gtk.Application):
         self.bar_entry.connect('activate', lambda *_: self._send(self.bar_entry))
         panel.pack_start(self.bar_entry, False, False, 0)
 
-        self.bar_spinner = Gtk.Spinner()
-        self.bar_spinner.set_no_show_all(True)
-        panel.pack_start(self.bar_spinner, False, False, 0)
-
         self.bar_answer = Gtk.Label(label='')
         self.bar_answer.set_line_wrap(True)
         self.bar_answer.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
         self.bar_answer.set_xalign(0)
+        self.bar_answer.set_yalign(0)     # the reserved room is taller than the text: lines must not move
         self.bar_answer.set_selectable(True)
         self.bar_answer.set_max_width_chars(90)
         self.bar_answer.get_style_context().add_class('minitrue-answer')
         self.bar_scroll = Gtk.ScrolledWindow()
         self.bar_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        self.bar_scroll.set_max_content_height(230)
+        self.bar_scroll.set_max_content_height(ANSWER_MAX)
         self.bar_scroll.set_propagate_natural_height(True)
         self.bar_scroll.add(self.bar_answer)
         panel.pack_start(self.bar_scroll, False, False, 0)
@@ -513,12 +613,24 @@ class Ministry(Gtk.Application):
 
         win.connect('key-press-event', self._on_key)
         win.connect('focus-out-event', self._on_bar_focus_out)
-        win.connect('destroy', lambda *_: setattr(self, 'bar', None))
+        win.connect('destroy', lambda *_: self._forget_bar())
+        win.connect('unmap', lambda *_: self._settle())    # no frames arrive for a hidden window
+        for widget in [self.bar_spinner, self.bar_answer] + self.bar_actions.get_children():
+            widget.connect('draw', self._draw_risen)
         self.bar = win
-        win.show_all()
+        panel.show_all()
         self.bar_scroll.hide()
         self.bar_actions.hide()
-        GLib.idle_add(self._place_bar)
+        self._place_bar()
+        win.show()                     # not show_all, which would bring the hidden parts back
+        GLib.idle_add(self._place_bar)     # once more with the size GTK settled on
+
+    def _forget_bar(self):
+        """An answer may still stream in, or go to the full window: no path may reach a dead widget."""
+        self.motion.clear()
+        self._tick_id = self._answer_h = 0
+        self.bar = self.bar_entry = self.bar_answer = None
+        self.bar_scroll = self.bar_actions = self.bar_spinner = None
 
     def _on_bar_focus_out(self, win, event):
         # Spotlight behaviour: clicking elsewhere closes the bar (never while an answer is streaming).
@@ -627,6 +739,82 @@ class Ministry(Gtk.Application):
         if not self.bar or not self.bar.get_visible():
             self.quit()
 
+    # ---- motion ----
+    def _arrive(self, widget, duration=ARRIVE_S, delay=0.0, rise=RISE_PX):
+        """Fade and rise. Only painting changes: the layout is final from the first frame."""
+        settings = Gtk.Settings.get_default()
+        animate = settings is None or settings.get_property('gtk-enable-animations')
+        if not animate or not self.bar or not self.bar.get_mapped():
+            self.motion.drop(widget)
+            widget.set_opacity(1.0)
+            return
+        widget.set_opacity(0.0)
+        self.motion.add(widget, duration, delay, rise)
+        if not self._tick_id:
+            self._tick_id = self.bar.add_tick_callback(self._on_tick)
+
+    def _on_tick(self, win, clock):
+        for widget in self.motion.tick(clock.get_frame_time()):
+            widget.set_opacity(self.motion.value(widget)[0])
+            widget.queue_draw()
+        if self.motion.items:
+            return True
+        self._tick_id = 0
+        return False
+
+    def _settle(self):
+        """Put everything in its final place and stop the clock."""
+        widgets = list(self.motion.items)
+        self.motion.clear()
+        for widget in widgets:
+            widget.set_opacity(1.0)
+            widget.queue_draw()
+        if self._tick_id and self.bar:
+            self.bar.remove_tick_callback(self._tick_id)
+        self._tick_id = 0
+
+    def _draw_risen(self, widget, cr):
+        rise = self.motion.value(widget)[1]
+        if rise:
+            cr.translate(0, rise)      # GTK restores the context after this widget
+        return False
+
+    # ---- the bar's answer area and buttons ----
+    def _fit_answer(self):
+        """Grow the answer area to the next block of lines that holds the text."""
+        width = self.bar_scroll.get_allocated_width()
+        if width <= 1:
+            width = self.bar.get_size()[0] - 28          # not laid out yet: window less panel padding
+        # asked of the viewport, so a border the theme puts round it is counted too
+        natural = self.bar_scroll.get_child().get_preferred_height_for_width(width)[1]
+        line = self.bar_answer.create_pango_layout('Ag').get_pixel_size()[1]
+        height = answer_height(natural, line, self._answer_h)
+        if height != self._answer_h:
+            self._answer_h = height
+            self.bar_scroll.set_min_content_height(height)
+
+    def _release_answer(self):
+        self._answer_h = 0
+        self._answer_in = False
+        if self.bar_scroll:
+            self.bar_scroll.set_min_content_height(-1)
+            self.bar_scroll.hide()
+
+    def _reserve(self):
+        """Take the room for the answer and the buttons at once, so the window changes height one time."""
+        if not self.bar_answer:
+            return
+        self.bar_answer.set_text('')
+        self._answer_h = 0
+        self._answer_in = self._actions_in = False
+        self._fit_answer()
+        self.bar_scroll.show()
+        self.bar_actions.show_all()
+        for button in self.bar_actions.get_children():       # there, but neither seen nor clickable
+            self.motion.drop(button)
+            button.set_opacity(0.0)
+            button.set_sensitive(False)
+
     # ---- conversation ----
     def _append_full(self, text, tag=None):
         if not self.full_view:
@@ -652,10 +840,14 @@ class Ministry(Gtk.Application):
         if self.bar_answer:
             self.bar_answer.set_text(shown)
             if text:
+                self._fit_answer()
                 self.bar_scroll.show()
+                if shown.strip() and not self._answer_in:     # later chunks just appear
+                    self._answer_in = True
+                    self._arrive(self.bar_answer)
                 GLib.idle_add(self._scroll_bar)
             else:
-                self.bar_scroll.hide()
+                self._release_answer()
         if self.full_view:
             buf = self.full_view.get_buffer()
             buf.place_cursor(buf.get_end_iter())
@@ -676,7 +868,9 @@ class Ministry(Gtk.Application):
             if busy:
                 self.bar_spinner.show()
                 self.bar_spinner.start()
+                self._arrive(self.bar_spinner, SPINNER_S)
             else:
+                self.motion.drop(self.bar_spinner)
                 self.bar_spinner.stop()
                 self.bar_spinner.hide()
 
@@ -684,7 +878,13 @@ class Ministry(Gtk.Application):
         if self.bar_actions:
             if show:
                 self.bar_actions.show_all()
+                for i, button in enumerate(self.bar_actions.get_children()):
+                    button.set_sensitive(True)
+                    if not self._actions_in:
+                        self._arrive(button, delay=i * STAGGER_S, rise=BUTTON_RISE_PX)
+                self._actions_in = True
             else:
+                self._actions_in = False
                 self.bar_actions.hide()
 
     def _send(self, entry):
@@ -696,11 +896,7 @@ class Ministry(Gtk.Application):
         self.log.append(('user', text))
         self.answer = ''
         self._shown = ''
-        self._show_actions(False)
-        if self.bar_scroll:
-            self.bar_scroll.hide()
-        if self.bar_answer:
-            self.bar_answer.set_text('')
+        self._reserve()
         if self.full_view:
             buf = self.full_view.get_buffer()
             self._log_tags(buf)
@@ -754,8 +950,7 @@ class Ministry(Gtk.Application):
         self._shown = ''
         if self.bar_answer:
             self.bar_answer.set_text('')
-        if self.bar_scroll:
-            self.bar_scroll.hide()
+        self._release_answer()
         self._show_actions(False)
         if self.full_view:
             self.full_view.get_buffer().set_text('')

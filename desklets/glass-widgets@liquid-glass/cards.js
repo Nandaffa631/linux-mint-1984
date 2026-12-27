@@ -90,6 +90,60 @@ function watchDesktop(fn) {
     };
 }
 
+// ---- values that glide ----------------------------------------------------------------------------
+
+// Short ease-outs for what changes once in a while on a card (a cover, a bar). Time is summed from
+// delivered frames, at most 1/30 s each. finish() lands everything at once, for a card nobody sees.
+// env: frames(on) says it needs the frame clock or no longer does, now() in seconds.
+var Glides = class {
+    constructor(env) {
+        this.env = env;
+        this.list = new Map();          // key -> {t, secs, apply}
+        this.running = false; this.t = 0;
+    }
+
+    // apply gets 0..1, the first one right away so the new value never shows before its glide
+    go(key, ms, apply) {
+        this.list.set(key, {t: 0, secs: ms / 1000, apply});
+        apply(0);
+        if (this.running) return;
+        this.running = true;
+        this.t = this.env.now();
+        this.env.frames(true);
+    }
+
+    frame() {
+        if (!this.running) return;
+        let t = this.env.now(), dt = Math.max(0, Math.min(1 / 30, t - this.t));
+        this.t = t;
+        for (let [key, g] of this.list) {
+            g.t += dt;
+            let p = Math.min(1, g.t / g.secs);
+            if (p === 1) this.list.delete(key);
+            g.apply(1 - Math.pow(1 - p, 3));
+        }
+        this._rest();
+    }
+
+    // forgets a glide whose value has since been set directly
+    drop(key) {
+        this.list.delete(key);
+        this._rest();
+    }
+
+    finish() {
+        for (let g of this.list.values()) g.apply(1);
+        this.list.clear();
+        this._rest();
+    }
+
+    _rest() {
+        if (this.list.size || !this.running) return;
+        this.running = false;
+        this.env.frames(false);
+    }
+};
+
 // ---- how it moves -------------------------------------------------------------------------------
 
 var PRESS = 0.97, LIFT = 1.012;

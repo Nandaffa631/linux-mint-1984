@@ -7,12 +7,14 @@
     if (global.__lgHT && global.__lgHT.paintId) global.stage.disconnect(global.__lgHT.paintId);
     let p = Main.panelManager.panels.find(q => q && q.panelPosition == 1);
     let a = (AM.getRunningInstancesForUuid('grouped-window-list@cinnamon.org') || []).find(q => q.panel === p);
-    let ws = a ? a.workspaces.find(w => w && w.appGroups && w.appGroups.length) : null;
+    let ws = a ? a.getCurrentWorkspace() : null;             // every workspace has its own icons
     let items = ws ? ws.appGroups.map(g => g.actor) : [];
     let H = global.screen_height, W = global.screen_width;
     let vd = Clutter.get_default_backend().get_default_seat().create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE);
     let move = (x, y) => vd.notify_absolute_motion(GLib.get_monotonic_time(), x, y);
     let [sx, sy] = global.get_pointer();
+    // where each icon rests, to tell later whether the big one is the one under the pointer
+    let centres = items.map(it => it.get_transformed_position()[0] + it.get_transformed_size()[0] / 2);
     let st = { rows: [], phase: 'start', t0: GLib.get_monotonic_time() / 1000, done: false };
     global.__lgHT = st;
     st.paintId = global.stage.connect('after-paint', () => {
@@ -20,7 +22,7 @@
         let [x, y] = global.get_pointer();
         st.rows.push({ t, ph: st.phase, px: x, py: y, x: Math.round(p.actor.x), w: Math.round(p.actor.width),
             y: +p.actor.y.toFixed(1), op: p.actor.opacity,
-            s: items.slice(0, 11).map(it => +it.scale_x.toFixed(3)), tx: items.slice(0, 11).map(it => Math.round(it.translation_x)) });
+            s: items.map(it => +it.scale_x.toFixed(3)), tx: items.map(it => Math.round(it.translation_x)) });
     });
     // dock geometry for the path (use the pill's centre line; fall back to the bottom area)
     let dockL = p.actor.x + 30, dockR = p.actor.x + p.actor.width - 30;
@@ -36,7 +38,13 @@
     add(60, 'hold', holdX, cy);                            // still over one icon for 1 s
     add(1000, 'back', holdX, cy);
     for (let i = 0; i <= 20; i++) add(60, 'back', holdX + (dockL - holdX) * i / 20, cy);
-    add(60, 'out', W / 2, 300);                            // leave the dock
+    // the float under the dock: rest there, slide along the very bottom edge, leave sideways
+    add(60, 'floor', dockL + 80, H - 1);
+    add(600, 'floorslide', dockL + 80, H - 1);
+    for (let i = 0; i <= 25; i++) add(40, 'floorslide', dockL + 80 + (dockR - dockL - 160) * i / 25, H - 1);
+    add(40, 'floorside', W - 40, H - 1);
+    add(600, 'floorend', W - 40, H - 1);
+    add(200, 'out', W / 2, 300);                            // leave the dock
     add(1000, 'restore', sx, sy);
     steps.forEach(s => Mainloop.timeout_add(Math.max(1, s.at), () => { st.phase = s.phase; move(s.x, s.y); return false; }));
     Mainloop.timeout_add(at + 300, () => {
@@ -67,7 +75,10 @@
             let ws2 = rs.map(r => r.w), xs = rs.map(r => r.x), ys = rs.map(r => r.y);
             sum[ph] = { frames: rs.length, geometryChanges: geo, scaleFlipsWhileStill: flips,
                 width: [Math.min(...ws2), Math.max(...ws2)], x: [Math.min(...xs), Math.max(...xs)], y: [Math.min(...ys), Math.max(...ys)],
-                maxScale: Math.max(...rs.map(r => Math.max(...r.s))) };
+                maxScale: Math.max(...rs.map(r => Math.max(...r.s))),
+                // pointer to the biggest icon, in icon widths; frames in which nothing swells
+                worstMiss: +Math.max(0, ...rs.map(r => { let m = Math.max(...r.s); return m > 1.05 ? Math.abs(r.px - centres[r.s.indexOf(m)]) / items[0].width : 0; })).toFixed(2),
+                flat: rs.filter(r => Math.max(...r.s) <= 1.05).length };
         }
         st.result = JSON.stringify(sum);
         st.done = true;

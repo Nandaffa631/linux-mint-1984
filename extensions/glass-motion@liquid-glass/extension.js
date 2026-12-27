@@ -17,7 +17,7 @@ const Main = imports.ui.main;
 const Meta = imports.gi.Meta;
 const Clutter = imports.gi.Clutter;
 const GObject = imports.gi.GObject;
-const { Driver, morph, overshoot } = require('./driver');
+const { Driver, morph, overshoot, covers, rectAt } = require('./driver');
 
 // ---- motion tokens --------------------------------------------------------------------------------------------
 // cubic-bezier(x1, y1, x2, y2) as a function of x in 0..1 (Newton steps, bisection fallback)
@@ -57,7 +57,7 @@ const CURVE = {
     exit:     bezier(0.30, 0.00, 0.80, 0.15),   // close: accelerates away
     fadeOut:  bezier(0.40, 0.00, 1.00, 1.00),
 };
-const MS = { geometry: 270, settle: 90, enter: 220, enterFade: 150, exit: 180 };
+const MS = { geometry: 270, settle: 90, fullscreen: 300, enter: 220, enterFade: 150, exit: 180 };
 const SCALE = { enter: 0.94, enterDialog: 0.97, exit: 0.95, exitDialog: 0.97 };
 
 const T_NORMAL = Meta.WindowType.NORMAL;
@@ -191,6 +191,8 @@ function destroyWindow(cinnamonwm, actor) {
 // The window is not scaled. Its visible rectangle R morphs from the old frame to the new one: the new contents are
 // moved with R's corner and clipped to R's size (like a very fast live resize, so nothing is stretched), and the old
 // contents (Cinnamon's clone) ride on top, clipped the same way, and fade out early.
+// Going full screen the old contents also grow with R (same factor both ways, so still not stretched): the picture
+// expands as one piece, with no edge between old and new while they cross-fade.
 function sizeChangedWindow(cinnamonwm, actor) {
     const wm = Main.wm;
     if (!actor.__animationInfo)
@@ -235,22 +237,31 @@ function sizeChangedWindow(cinnamonwm, actor) {
     // directions now fade the old contents out in the first 40 %, while R is still moving fast.
     const [f0, f1] = grow ? [0.0, 0.40] : [0.0, 0.40];
 
-    const D = MS.geometry * speed(), T = D + MS.settle * speed();
-    const over = overshoot(Math.max(Math.abs(dst.x - src.x), Math.abs(dst.y - src.y),
+    // Monitor the window ends up on: rectAt() keeps the swell from opening gaps along its edges
+    let monitor = null;
+    try { monitor = global.display.get_monitor_geometry(win.get_monitor()); } catch (e) {}
+    const full = covers(dst, monitor);
+
+    // A window that fills the screen has nowhere to swell to: it takes a little longer over the same soft
+    // landing and ends there, with no settle time in which nothing would move.
+    const D = (full ? MS.fullscreen : MS.geometry) * speed(), T = full ? D : D + MS.settle * speed();
+    const over = full ? 0 : overshoot(Math.max(Math.abs(dst.x - src.x), Math.abs(dst.y - src.y),
         Math.abs(dst.width - src.width), Math.abs(dst.height - src.height)));
 
     run(actor, T, progress => {
         const p = Math.min(1, progress * T / D);      // share of the morph itself, for the cross-fade
         const e = morph(progress * T, D, T, over, CURVE.geometry);
-        const rx = src.x + (dst.x - src.x) * e, ry = src.y + (dst.y - src.y) * e;
-        const rw = src.width + (dst.width - src.width) * e, rh = src.height + (dst.height - src.height) * e;
+        const { x: rx, y: ry, width: rw, height: rh } = rectAt(src, dst, e, monitor);
         const [offX, offY] = margins();
         actor.translation_x = Math.round(rx - dst.x);
         actor.translation_y = Math.round(ry - dst.y);
         actor.set_clip(offX, offY, Math.round(rw), Math.round(rh));
         if (cloneAlive) {
             clone.set_position(Math.round(rx), Math.round(ry));
-            clone.set_clip(0, 0, Math.round(Math.min(rw, src.width)), Math.round(Math.min(rh, src.height)));
+            const k = full ? Math.max(rw / src.width, rh / src.height) : 1;
+            if (full) clone.set_scale(k, k);
+            // the clip is in the clone's own, unscaled pixels: rounding it there would leave a sliver when scaled up
+            clone.set_clip(0, 0, Math.min(Math.round(rw) / k, src.width), Math.min(Math.round(rh) / k, src.height));
             clone.opacity = Math.round(255 * (1 - smooth((p - f0) / (f1 - f0))));
         }
     }, () => {
@@ -309,7 +320,13 @@ function init(metadata) {}
 
 function enable() {
     unblockCinnamon();
-    driver = new Driver();
+    // Muffin hands a full screen window straight to the X server (unredirect), which would cut our morph off.
+    // Cinnamon's ease() holds that back while it animates; so does the driver. ease() also calls
+    // global.begin_work(), which only postpones run_at_leisure() callbacks. Nothing here registers one.
+    driver = new Driver({
+        hold: () => Meta.disable_unredirect_for_display(global.display),
+        release: () => Meta.enable_unredirect_for_display(global.display),
+    });
     const blocked = [];
     for (const [signal, fn] of REPLACED) {
         // Cinnamon's WindowManager connects these in its constructor, before any extension: it is the first handler.
@@ -327,6 +344,7 @@ function enable() {
 
 function disable() {
     global.get_window_actors().forEach(a => stop(a));
+    if (driver) driver.finishAll();   // any whose actor is no longer listed
     for (const id of ours) {
         try { global.window_manager.disconnect(id); } catch (e) {}
     }

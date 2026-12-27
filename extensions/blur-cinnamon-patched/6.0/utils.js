@@ -33,50 +33,177 @@ function get_shader_source(shader_filename) {
 let viewportErrorLogged = false;
 
 // get_framebuffer() pins the offscreen framebuffer (and its texture) in VRAM until the JS garbage
-// collector frees its wrapper (see extendOffscreenViewport()). When we had to fetch it, ask for a
-// collection once the activity settles, or every FB_GC_MAX_DELAY_MS while it doesn't (a long resize of a
-// window hanging off a screen edge makes a new texture every frame). A collection sweeps all of
-// Cinnamon's JS and can take long enough to drop a frame, so it never runs on a fixed timer, only after
-// we actually fetched a framebuffer. It runs from a main-loop source, never inside a paint.
-const FB_GC_SETTLE_MS = 1000;
-const FB_GC_MAX_DELAY_MS = 3000;
+// collector frees its wrapper (see extendOffscreenViewport()). A collection sweeps all of Cinnamon's
+// JavaScript and takes several frames, so it waits for a moment in which the lost frames are not seen:
+// the less is pinned, the longer it can wait. It runs from a main-loop source, never inside a paint.
+// Other extensions with their own copy of this code (Rounded Corners, on every window that is not
+// maximised) would still collect in the middle of motion, so what they ask for waits here too.
+const FB_GC_SETTLE_MS = 1000;             // first look after something new was pinned
+const FB_GC_RETRY_MS = 2000;              // no look is sooner than this after the one before
+const FB_GC_IDLE_MS = 4000;               // without input for this long, nobody is waiting for a frame
+const FB_GC_QUIET_MB = 48;                // from here on, springs at rest and a short pause are enough
+const FB_GC_PAUSE_MS = 500;               // that pause: a workspace slide or window animation is over
+const FB_GC_PAUSE_LOOKS = 4;              // looks that wait for it, so steady input cannot put it off
+const FB_GC_NOW_MB = 256;                 // from here on, nothing is waited for
 let fbGcTimeoutId = 0;
-let fbGcPendingSince = 0;
 let fbGcForced = false;
+let fbGcPauseLooks = 0;
+let fbGcPinned = 0;                       // bytes, an estimate on the high side
+let fbGcCount = 0, fbGcLastMs = 0, fbGcAt = 0;
+let fbGcSizes = new WeakMap();            // actor -> size of its textures
 
-function scheduleFramebufferGC() {
-    let now = GLib.get_monotonic_time() / 1000;
-    if (!fbGcPendingSince)
-        fbGcPendingSince = now;
-    if (fbGcTimeoutId) {
-        if (fbGcForced)
-            return;   // already due as soon as the main loop gets to it
-        GLib.source_remove(fbGcTimeoutId);
+// The same texture again pins nothing new, a new size is a new texture. Only the actor is known here,
+// not which of its effects is painting. Each has a texture of its own, all of one size (no effect here
+// changes the paint volume): remember the last size and charge a change for every effect, also a change
+// back to an earlier one. This is kept across collections: fetching the live texture again costs nothing
+// until it is replaced, and a surface that only repaints must not ask again.
+function newlyPinnedBytes(actor, width, height) {
+    let bytes = width * height * 4;
+    if (!actor)
+        return bytes;                     // cannot tell, so count it
+    let effects = Math.max(1, actor.get_effects().length);
+    let size = width + 'x' + height + 'x' + effects;
+    if (fbGcSizes.get(actor) === size)
+        return 0;
+    fbGcSizes.set(actor, size);
+    return bytes * effects;
+}
+
+function recordFramebufferGC() {
+    global.lgGC = {count: fbGcCount, lastMs: fbGcLastMs, at: fbGcAt, pinnedMB: fbGcPinned / 1048576};
+}
+
+function idleTime() {
+    try {
+        return imports.gi.Meta.IdleMonitor.get_core().get_idletime();
+    } catch (e) {
+        return FB_GC_IDLE_MS;             // no monitor: the springs alone decide
     }
-    fbGcForced = (now - fbGcPendingSince >= FB_GC_MAX_DELAY_MS);
-    fbGcTimeoutId = GLib.timeout_add(GLib.PRIORITY_LOW, fbGcForced ? 0 : FB_GC_SETTLE_MS, () => {
+}
+
+function armFramebufferGC(ms) {
+    fbGcTimeoutId = GLib.timeout_add(GLib.PRIORITY_LOW, ms, () => {
         fbGcTimeoutId = 0;
-        // A collection can cost a frame: not while the Liquid Glass springs are running
-        if (global.lgBusy?.()) {
-            fbGcForced = false;
-            scheduleFramebufferGC();
-            return GLib.SOURCE_REMOVE;
-        }
-        fbGcPendingSince = 0;
-        fbGcForced = false;
-        imports.system.gc();
+        lookForFramebufferGC();
         return GLib.SOURCE_REMOVE;
     });
 }
 
-// Drop a pending collection, for disable()
+function lookForFramebufferGC() {
+    let pinnedMB = fbGcPinned / 1048576;
+    if (pinnedMB < FB_GC_NOW_MB) {
+        if (global.lgBusy?.())
+            return armFramebufferGC(FB_GC_RETRY_MS);
+        let idle = idleTime();
+        if (pinnedMB < FB_GC_QUIET_MB) {
+            if (idle < FB_GC_IDLE_MS)
+                return armFramebufferGC(Math.max(FB_GC_RETRY_MS, FB_GC_IDLE_MS - idle));
+        } else if (idle < FB_GC_PAUSE_MS && fbGcPauseLooks++ < FB_GC_PAUSE_LOOKS) {
+            return armFramebufferGC(FB_GC_RETRY_MS);
+        }
+    }
+    fbGcForced = false;
+    fbGcPauseLooks = 0;
+    let start = GLib.get_monotonic_time();
+    systemGC();
+    let end = GLib.get_monotonic_time();
+    fbGcPinned = 0;
+    fbGcCount++;
+    fbGcLastMs = (end - start) / 1000;
+    fbGcAt = end / 1000;                  // ms, monotonic clock
+    recordFramebufferGC();
+}
+
+function scheduleFramebufferGC(actor, fb) {
+    let bytes = newlyPinnedBytes(actor, fb.get_width(), fb.get_height());
+    if (bytes)
+        countPinned(bytes);
+}
+
+function countPinned(bytes) {
+    fbGcPinned += bytes;
+    recordFramebufferGC();
+    if (fbGcPinned >= FB_GC_NOW_MB * 1048576) {
+        if (fbGcForced)
+            return;   // already due as soon as the main loop gets to it
+        fbGcForced = true;
+        if (fbGcTimeoutId)
+            GLib.source_remove(fbGcTimeoutId);
+        armFramebufferGC(0);
+    } else if (!fbGcTimeoutId) {
+        armFramebufferGC(FB_GC_SETTLE_MS);
+    }
+}
+
+// A collection someone else asks for waits like our own. The only one who asks is Rounded Corners, and
+// it asks again on every repaint of a window at a screen edge, so what can be new is worked out here: its
+// two textures per window (the window, and its shadow around it), for windows that are new or changed
+// size since the last request. A resize makes new ones at every step, far more than the windows show
+// now: after one, nothing is waited for, as before. Looking Glass (its button and FullGc) is someone
+// asking by hand and is served at once. cancelFramebufferGC() puts the original back.
+const FB_GC_SHADOW_PX = 25;               // about what the shadow adds on each side
+const FB_GC_RESIZE_MS = 5000;             // a request about a resize comes about 1 s after it
+let fbGcWindowSizes = new WeakMap();      // window actor -> its size at the last request
+let fbGcResizeEnd = -Infinity;            // ms, when a resize ended that no request has seen yet
+
+function isResize(op) {
+    const GrabOp = imports.gi.Meta.GrabOp;
+    return Object.keys(GrabOp).some(name => name.includes('RESIZING_') && GrabOp[name] === op);
+}
+
+// the signal's last argument is the grab operation
+let fbGcGrabId = global.display.connect('grab-op-end', (...args) => {
+    if (isResize(args[args.length - 1]))
+        fbGcResizeEnd = GLib.get_monotonic_time() / 1000;
+});
+
+function requestedBytes() {
+    let resized = GLib.get_monotonic_time() / 1000 - fbGcResizeEnd < FB_GC_RESIZE_MS ||
+                  isResize(global.display.get_grab_op());
+    fbGcResizeEnd = -Infinity;
+    let bytes = 0;
+    for (let actor of global.get_window_actors()) {
+        let [width, height] = actor.get_size();
+        let size = width + 'x' + height;
+        if (fbGcWindowSizes.get(actor) === size)
+            continue;
+        fbGcWindowSizes.set(actor, size);
+        bytes += 4 * (width * height + (width + 2 * FB_GC_SHADOW_PX) * (height + 2 * FB_GC_SHADOW_PX));
+    }
+    return resized ? FB_GC_NOW_MB * 1048576 : bytes;
+}
+
+const systemGC = imports.system.gc.lgOriginal || imports.system.gc;
+function deferredGC() {
+    let caller = (new Error().stack || '').split('\n')[1] || '';
+    if (caller.includes('lookingGlass.js'))
+        return systemGC();
+    let bytes = requestedBytes();
+    if (bytes)
+        countPinned(bytes);
+}
+deferredGC.lgOriginal = systemGC;
+imports.system.gc = deferredGC;
+
+// Drop a pending collection and everything counted, for disable()
 function cancelFramebufferGC() {
     if (fbGcTimeoutId) {
         GLib.source_remove(fbGcTimeoutId);
         fbGcTimeoutId = 0;
     }
-    fbGcPendingSince = 0;
+    if (imports.system.gc === deferredGC)
+        imports.system.gc = systemGC;
+    if (fbGcGrabId) {
+        global.display.disconnect(fbGcGrabId);
+        fbGcGrabId = 0;
+    }
+    fbGcWindowSizes = new WeakMap();
+    fbGcResizeEnd = -Infinity;
     fbGcForced = false;
+    fbGcPauseLooks = 0;
+    fbGcPinned = fbGcCount = fbGcLastMs = fbGcAt = 0;
+    fbGcSizes = new WeakMap();
+    delete global.lgGC;
 }
 
 // True if the actor's paint box (what ClutterOffscreenEffect sizes its texture from) is inside the stage,
@@ -111,7 +238,7 @@ function extendOffscreenViewport(paintContext, actor = null) {
         if (actor && actorInsideStage(actor))
             return;
         let fb = paintContext.get_framebuffer();
-        scheduleFramebufferGC();
+        scheduleFramebufferGC(actor, fb);
         let [vx, vy, vw, vh] = fb.get_viewport4fv();
         if (!(vw > 0 && vh > 0))
             return;

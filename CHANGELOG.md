@@ -1,5 +1,24 @@
 # Changelog
 
+## 1984.2 (2026-12-27)
+
+- The live wallpapers are painted again. London has fluted chimneys, columns under the dome of St Paul's, two rows of terraced houses and a Ministry of Truth with floodlit ledges. The eye has finer fibres, a real eyelid and lower lashes. The smoke piles up and catches the light instead of smearing.
+- Live wallpapers cost less: a steady 15 to 20 frames a second (30 while the eye turns or blinks) instead of 30 and more, and the glass above them blurs a small copy that changes a few times a second.
+- They also stand still when two tiled windows hide them, and move again when "show desktop" puts a maximised window away.
+- Dock: no more stutter. Each time the pointer went from one icon to the next, the icons beside it leapt sideways for a frame and back. The swell is now one wave that stays under the pointer, after the dock of SmoothUI.
+- Dock: the icons follow the pointer along the very bottom edge of the screen too. Before, they froze in the gap under the floating dock, stayed big after the pointer had gone, and jumped at the next touch. A click at the edge opens the icon above it.
+- Dock: over a maximised window it turns round when you come back while it sinks, stays while the pointer rests just under it, and starts to swell as soon as it is up.
+- Dock: the first window preview and the first name grow in; going on to the next icon shows its own at once.
+- Dock: fewer lost frames. The eye on the Ministry of Truth card follows the pointer, and each of its movements made the glass of the dock and the top bar blur again, although the card is not behind them.
+- Dock: it no longer stays invisible after you switch to a workspace without a maximised window.
+- Notifications come in from the right on a spring and leave faster. A late frame no longer makes them, or a window that opens, closes or changes size, leap ahead.
+- Going full screen shows no gap at the screen edges, and the animation is no longer cut off half way.
+- The memory clean-up that could freeze the desktop for a moment after the dock came up waits until you pause.
+- Buttons in the Control Center and on the widgets answer a press.
+- Widgets app: widgets grow in, shrink away and glide to their places instead of jumping. Ministry of Truth, StandBy and the wallpaper picker move at the same calm tempo.
+- A zip to download with every release. It brings Blur Cinnamon 2.7.1, because System Settings now only offers a newer version that the glass does not fit. `install.sh --blur` puts 2.7.1 back after an update.
+- `scripts/wallpaper-cost.sh` measures what a live wallpaper costs on your machine.
+
 ## 1984.1 (2026-12-25)
 
 The project is now called Linux Mint 1984. File names under `extensions/` and the `@liquid-glass` UUIDs are unchanged.

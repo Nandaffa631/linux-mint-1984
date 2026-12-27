@@ -171,8 +171,8 @@ ln -s "$T/outside" "$H/.local/share/icons"
 files_only >/dev/null
 check "nothing written through an outside link" test -z "$(ls -A "$T/outside")"
 
-# ---- Blur Cinnamon (needs the upstream zip, which is not in git) ------------------------------------
-zip=$REPO/downloads/BlurCinnamon@klangman-2.7.1.zip
+# ---- Blur Cinnamon, from the upstream zip in the package ----------------------------------------------
+zip=$REPO/third-party/BlurCinnamon@klangman-2.7.1.zip
 PATCH=$REPO/extensions/blur-cinnamon-patched
 if [ -f "$zip" ] && [ -f "$PATCH/6.0/refraction.js" ]; then
     blurhome() { mkhome "$1"; H=$T/$1; unzip -q "$zip" -d "$H/$EXT"; }
@@ -202,6 +202,34 @@ if [ -f "$zip" ] && [ -f "$PATCH/6.0/refraction.js" ]; then
     sed -i 's/2\.7\.1/2.8.0/' "$H/$BLUR/metadata.json"
     out=$(files_only)
     check "another Blur version is left alone" grep -q "not version 2.7.1" <<< "$out"
+    check "and the note says what to do" grep -q "install.sh --blur" <<< "$out"
+
+    is_patched() { test -z "$(cd "$PATCH" && find . -type f ! -path '*/.*' ! -name LICENSE | while read -r f; do cmp -s "$f" "$H/$BLUR/$f" || echo "$f"; done)"; }
+    mkhome blur-none; H=$T/blur-none             # a newcomer: the package brings it
+    snapshot "$H" > "$T/blur-none.list"
+    out=$(files_only --dry-run)
+    check "no Blur Cinnamon: the dry run would add it" grep -q "would add  ~/$BLUR/metadata.json" <<< "$out"
+    check "and writes nothing" test ! -e "$H/$BLUR"
+    out=$(files_only)
+    check "no Blur Cinnamon: 2.7.1 is installed and patched" is_patched
+    check "with its licence" test -s "$H/$BLUR/LICENSE"
+    check "and nothing to complain about" test -z "$(grep 'note: Blur' <<< "$out")"
+    out=$(files_only)
+    check "a second run changes nothing" grep -q "Nothing to change" <<< "$out"
+    undo >/dev/null
+    check "uninstall takes it away again" diff <(snapshot "$H") "$T/blur-none.list"
+
+    blurhome blur-swap                           # somebody took the update to a newer version
+    sed -i 's/2\.7\.1/2.8.0/' "$H/$BLUR/metadata.json"
+    echo "Blur 2.8.0" > "$H/$BLUR/6.0/extension.js"; echo "new in 2.8.0" > "$H/$BLUR/6.0/newer.js"
+    snapshot "$H" > "$T/blur-swap.list"
+    files_only --blur >/dev/null
+    check "--blur: 2.7.1 replaces it, patched" is_patched
+    check "--blur: nothing of the other version stays" test ! -e "$H/$BLUR/6.0/newer.js"
+    out=$(files_only)
+    check "--blur: afterwards a plain run changes nothing" grep -q "Nothing to change" <<< "$out"
+    undo >/dev/null
+    check "--blur: uninstall brings the other version back" diff <(snapshot "$H") "$T/blur-swap.list"
 else
     echo "skipped: Blur Cinnamon cases (no upstream zip or no patch in the tree)"
 fi
@@ -248,6 +276,17 @@ enabled=$(cat "$H/.fake-enabled")
 check "uninstall removes only our entries" test "$enabled" = "['BlurCinnamon@klangman', 'somebody@else', 'windows-keys@liquid-glass', 'later@else']"
 check "uninstall restores the full install" diff <(snapshot "$H" | grep -v fake) <(grep -v fake "$T/before")
 check "settings files compare as unchanged" test -z "$(find "$H/.local/state" -path '*changed-since*')"
+
+# a newcomer's full install also enables the Blur Cinnamon it brings, at the front, and uninstall undoes it
+mkhome newcomer; H=$T/newcomer
+echo "['somebody@else']" > "$H/.fake-enabled"
+snapshot "$H" > "$T/before"
+out=$(install_full "$H")
+check "newcomer: Blur first, wallpaper after it" grep -q "^\['BlurCinnamon@klangman', 'glass-wallpaper@liquid-glass', 'somebody@else'" "$H/.fake-enabled"
+check "newcomer: told about PATH" grep -q "is not in your PATH yet" <<< "$out"
+uninstall_full "$H" >/dev/null
+check "newcomer: only the others stay enabled" grep -qx "\['somebody@else'\]" "$H/.fake-enabled"
+check "newcomer: everything is as before" diff <(snapshot "$H" | grep -v fake) <(grep -v fake "$T/before")
 
 # the writers of a dry run see the real theme, not the empty in-memory settings
 mkhome themed; H=$T/themed

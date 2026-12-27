@@ -21,7 +21,7 @@ It was built on one machine (AMD RX 580, 1366x768 screen). Wayland is not suppor
 | Needed | Version or note | Used for |
 |---|---|---|
 | Linux Mint, Cinnamon, X11 | 22.3, 6.6 | everything |
-| [Blur Cinnamon](https://github.com/klangman/BlurCinnamon) | 2.7.1 exactly | the glass |
+| [Blur Cinnamon](https://github.com/klangman/BlurCinnamon) | 2.7.1 exactly, comes with this package | the glass |
 | Centered Cinnamon Dock (Spices) | 1.2 | the dock and the floating bar |
 | Magic Lamp Effect (Spices) | 5.6 folder, version 1.0.0 | minimize into the dock |
 | [MacTahoe GTK theme](https://github.com/vinceliuice/MacTahoe-gtk-theme) | Dark and Light, in `~/.themes` | app, window and shell themes |
@@ -45,21 +45,24 @@ ffmpeg and GStreamer are for GIF and video wallpapers, zenity for the file dialo
 
 ## Install
 
-1. In System Settings > Extensions, download and enable Blur Cinnamon, Centered Cinnamon Dock and Magic Lamp Effect.
+1. In System Settings > Extensions, download and enable Centered Cinnamon Dock and Magic Lamp Effect. When the dock asks which panels to turn into a dock, press Skip. Leave Blur Cinnamon out: System Settings offers a newer version, and the one the glass needs is in this package.
 2. Install the MacTahoe theme and the WhiteSur icons and cursors as their pages describe.
 3. Set up two panels. The bottom one holds the grouped window list and becomes the dock. The top one holds the menu, the clock and the status icons. Turn panel auto-hide off.
 4. Run the installer.
 
+Download [linux-mint-1984.zip](https://github.com/Nandaffa631/linux-mint-1984/releases/latest/download/linux-mint-1984.zip), unpack it and open a terminal in the folder (or clone the repository):
+
 ```bash
-git clone https://github.com/Nandaffa631/linux-mint-1984
-cd linux-mint-1984
-./install.sh --dry-run    # only says what would change
-./install.sh
+bash install.sh --dry-run    # only says what would change
+bash install.sh
 ```
 
 5. Restart Cinnamon (Ctrl+Alt+Esc).
-6. Add the Control Center applet (System Settings > Applets) and the Glass Widgets desklet (System Settings > Desklets).
-7. Run `glass-appearance dark` (or `light`) to select the themes and icons. Pick `WhiteSur-cursors` in System Settings > Themes.
+6. Run `~/.local/bin/glass-appearance dark` (or `light`) to select the themes and icons. Pick `WhiteSur-cursors` in System Settings > Themes.
+7. Add the Control Center applet (System Settings > Applets) and the Glass Widgets desklet (System Settings > Desklets).
+8. Log out and in once. From then on the `glass-*` commands work without the `~/.local/bin/` in front.
+
+If you already have Blur Cinnamon in another version, `bash install.sh --blur` replaces it with 2.7.1, and `uninstall.sh` brings yours back. Do not update Blur Cinnamon in System Settings afterwards: the glass is a patch for 2.7.1. If it happened, run `bash install.sh --blur` again.
 
 The installer copies the programs, extensions, applet and desklet, builds the `LiquidGlass-Dark` and `LiquidGlass-Light` shell themes, patches the three third-party extensions, writes the dock and glass settings and enables its own extensions. It can be run again at any time. A third-party file in a version it does not know is left alone, and it says so. It adds a lock screen style only if you have no `~/.config/gtk-3.0/gtk.css` of your own.
 
@@ -159,7 +162,7 @@ glass-wallpaper remove ID        # restore ID brings it back for a while
 
 The live scenes are `searchlights`, `iris` and `smoke`, each with a day and a night version. A picture of yours that you set from anywhere (the picker, System Settings, the file manager) is copied to `~/.local/share/glass-wallpaper`, so it survives a restart, a moved file or an unplugged drive. Pictures that come with Mint are used where they are, and nothing is copied while the wallpaper slideshow is on. GIFs and videos are converted once; only the first 20 seconds are used, at 30 frames a second or less.
 
-Live wallpapers stand still under a maximised or full screen window, on the lock screen, in Gaming Mode and when animations are off. The login screen is not changed.
+Live wallpapers stand still when windows hide them (one that is maximised or full screen, or two tiled halves), on the lock screen, in Gaming Mode and when animations are off. They run at 15 to 20 frames a second, and at 30 while the eye turns or blinks. The login screen is not changed.
 
 ### StandBy and sleep
 
@@ -197,10 +200,12 @@ Measured on the reference machine (Ryzen 5 2600, RX 580, 1366x768) for the Cinna
 
 | State | Memory | CPU |
 |---|---|---|
-| Idle, still wallpaper | 194 MB after a start, 226 MB after a long test session | 1 to 2% |
-| Live wallpaper visible | 216 MB | 37 to 42% |
+| Idle, still wallpaper | 184 MB after a start, 226 MB after a long test session | 1 to 2% |
+| Live wallpaper visible | 184 MB after a start | 12 to 16% |
 
-Two background programs that older versions kept running (26 MB together) are gone; the session extension starts them only when they are needed. Windows that redraw all the time, such as a video or a spinner, cost more with glass on screen, because the glass above them is drawn again too. `bash scripts/ram-report.sh` shows the numbers for your machine.
+In 1984.1 a live wallpaper took 31 to 50%, measured the same way. More than half of that went into blurring the glass above it again for every frame; now the glass follows a small copy a few times a second.
+
+Two background programs that older versions kept running (26 MB together) are gone; the session extension starts them only when they are needed. Windows that redraw all the time, such as a video or a spinner, cost more with glass on screen, because the glass above them is drawn again too. `bash scripts/ram-report.sh` and `bash scripts/wallpaper-cost.sh` show the numbers for your machine.
 
 ## Troubleshooting
 
@@ -208,7 +213,7 @@ Two background programs that older versions kept running (26 MB together) are go
 |---|---|
 | Booting takes minutes because a broken SATA disk is still connected | Unplug it, or run `scripts/skip-dead-disk.sh` (try `--dry-run` first, `--undo` takes it back) |
 | The desktop hangs or looks wrong | Ctrl+Alt+Esc restarts Cinnamon; windows stay open |
-| No glass | Check that Blur Cinnamon 2.7.1 is enabled, and run `glass-profile status` |
+| No glass | Check that Blur Cinnamon 2.7.1 is enabled, and run `glass-profile status`. After an update of Blur Cinnamon run `bash install.sh --blur` and restart Cinnamon |
 | The installer says a version is unknown | The extension was updated by Spices. The installer leaves it as it is, and the matching patch is missing until the project supports that version |
 | Dock or bar effects are gone after a Spices update | Run `./install.sh` again and read its notes |
 | The dock only fades instead of rising | Turn panel auto-hide off in the panel settings |
@@ -226,7 +231,7 @@ Two background programs that older versions kept running (26 MB together) are go
 
 | Work | Author | Licence | How it is used |
 |---|---|---|---|
-| [Blur Cinnamon](https://github.com/klangman/BlurCinnamon) | Kevin Langman (klangman); lens code partly from [Blur My Shell](https://github.com/aunetx/blur-my-shell) by Aurélien Hamy and contributors | GPL-3.0 | patched files in `extensions/blur-cinnamon-patched` |
+| [Blur Cinnamon](https://github.com/klangman/BlurCinnamon) | Kevin Langman (klangman); lens code partly from [Blur My Shell](https://github.com/aunetx/blur-my-shell) by Aurélien Hamy and contributors | GPL-3.0 | 2.7.1 unchanged in `third-party`, patched files in `extensions/blur-cinnamon-patched` |
 | [Magic Lamp Effect](https://github.com/klangman/CinnamonMagicLamp) | Kevin Langman, port of [compiz-alike-magic-lamp-effect](https://github.com/hermes83/compiz-alike-magic-lamp-effect) by Mauro Pepe | GPL-3.0 | `extensions/magic-lamp-patched.js` |
 | [Centered Cinnamon Dock](https://github.com/mostlynick3/centered-cinnamon-dock) | mostlynick3 | no licence file in the Spices package | `extensions/centered-cinnamon-dock-patched.js` |
 | [MacTahoe GTK theme](https://github.com/vinceliuice/MacTahoe-gtk-theme) | vinceliuice | MIT | installed by you; the shell themes are built from it |
@@ -234,6 +239,7 @@ Two background programs that older versions kept running (26 MB together) are go
 | [Rounded Corners](https://github.com/klangman/CinnamonRoundedCorners) | Kevin Langman | GPL-3.0 | optional |
 | Compiz windows effect | hermes83 | GPL-3.0 | optional |
 | [Inter](https://rsms.me/inter) | Rasmus Andersson | OFL | clock font |
+| [SmoothUI](https://github.com/educlopez/smoothui) | Eduardo Calvo | MIT | the dock's wave and the tempo of the springs, ported to `extensions/mac-dock-fx@liquid-glass` (see its `NOTICE`) |
 | [ziuus/liquid-glass](https://github.com/ziuus/liquid-glass) | ziuus | MIT | its shader recipe guided an early glass preset |
 | [macos-tahoe-linux-mint](https://github.com/Sarthak-Cyb3r/macos-tahoe-linux-mint) | Sarthak-Cyb3r | MIT | widget style borrowed |
 

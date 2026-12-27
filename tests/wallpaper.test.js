@@ -44,6 +44,32 @@ eq(Lib.pauseReason({}), null, 'visible: plays');
 for (let k of ['paused', 'gaming', 'locked', 'covered', 'reducedMotion'])
     ok(typeof Lib.pauseReason({ [k]: true }) === 'string', 'pauses when ' + k);
 
+// out of sight: full screen, maximised on every monitor, or together hiding the work area
+const screen = [{ x: 0, y: 0, width: 1366, height: 768 }];
+const win = (x, y, width, height, more) => Object.assign({ x, y, width, height, monitor: 0, fullscreen: false, maximized: false }, more);
+eq(Lib.uncovered(screen[0], []), 1366 * 768, 'an empty desktop');
+eq(Lib.uncovered(screen[0], [win(100, 100, 200, 100), win(200, 150, 200, 100)]), 1366 * 768 - 35000, 'overlaps count once');
+eq(Lib.outOfSight([], screen), false, 'no windows');
+eq(Lib.outOfSight([win(100, 50, 900, 600)], screen), false, 'one ordinary window');
+eq(Lib.outOfSight([win(0, 0, 1366, 768, { maximized: true })], screen), true, 'maximised');
+eq(Lib.outOfSight([win(0, 0, 683, 768), win(683, 0, 683, 768)], screen), true, 'two tiled halves');
+eq(Lib.outOfSight([win(0, 0, 683, 768), win(683, 0, 683, 384)], screen), false, 'a free quarter');
+const two = screen.concat([{ x: 1366, y: 0, width: 1920, height: 1080 }]);
+eq(Lib.outOfSight([win(0, 0, 1366, 768, { maximized: true })], two), false, 'the other monitor still shows it');
+eq(Lib.outOfSight([win(0, 0, 1366, 768, { fullscreen: true })], two), true, 'a full screen game on either monitor');
+
+// the clocks of the scenes
+const shader = name => imports.byteArray.toString(GLib.file_get_contents(GLib.build_filenamev(
+    [here, '..', 'extensions', 'glass-wallpaper@liquid-glass', 'shaders', name + '.glsl']))[1]);
+for (let s of Lib.SCENES) {
+    ok(60 % s.fps === 0 && s.fps < Lib.BUSY_FPS, `${s.id}: ${s.fps} fps is a whole number of refreshes`);
+    ok(s.fps / s.glass <= 7, `${s.id}: the glass follows at most 7 times a second`);
+}
+ok(shader('iris').includes('mod(u_time + 4.0, 12.0), b = mod(u_time + 71.0, 80.0)'), 'blinking() has the clocks of the shader');
+ok(!Lib.blinking(7) && Lib.blinking(7.95) && Lib.blinking(8.3) && !Lib.blinking(8.4), 'the first blink');
+ok(Lib.blinking(9.2) && !Lib.blinking(20.5), 'the other clock');
+ok(Lib.blinking(1199.95) === false && Lib.blinking(7.9 + 12 * 50), 'later blinks');
+
 eq(Lib.toneFor('LiquidGlass-Light'), 'day', 'light appearance');
 eq(Lib.toneFor('LiquidGlass-Dark'), 'night', 'dark appearance');
 eq(Lib.coverFit(100, 100, 200, 100), [0, -50, 200, 200], 'cover, wide screen');

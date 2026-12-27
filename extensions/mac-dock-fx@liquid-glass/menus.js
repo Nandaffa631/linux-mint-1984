@@ -8,11 +8,14 @@ const St = imports.gi.St;
 const Main = imports.ui.main;
 const Mainloop = imports.mainloop;
 const PopupMenu = imports.ui.popupMenu;
-const { Spring, Stretch } = require('./spring');
+const { Spring, Stretch, tween } = require('./spring');
 
 const OPEN_SCALE = 0.92;
 const ROWS = 8, STAGGER = 0.025, RISE = 9;     // staggered arrival
 const MENU_GAP = 6;                            // between a menu and the bar or dock it opens from
+const PREVIEW = 'AppThumbnailHoverMenu';       // the window previews of the dock icons
+const PREVIEW_SCALE = 0.96, PREVIEW_SECONDS = 0.14;
+const PREVIEW_NEXT_MS = 150;                   // a preview this soon after another one is just there
 // Measured: the main menu re-shows all its app buttons from an idle callback right after opening,
 // which froze the open animation for ~240 ms. For that menu the idle work waits until it has landed.
 const DEFER_MS = 320;
@@ -34,6 +37,8 @@ var Menus = class {
         this._leaveId = 0;
         this._hovers = new Map();    // menu actor -> stop listening
         this._glided = new Map();    // menu actors carrying lg-glide -> destroy signal id
+        this._previews = new Set();  // preview menus that are open
+        this._previewClosed = -Infinity;   // ms, when the last one closed
     }
 
     _patch(proto, name, make) {
@@ -101,6 +106,7 @@ var Menus = class {
             actor.remove_style_class_name('lg-glide');
         }
         this._glided.clear();
+        this._previews.clear();
     }
 
     _guard(fn) {
@@ -116,22 +122,11 @@ var Menus = class {
         if (!menu.animating) {
             actor.set_scale(1, 1);
             this._listen(actor, 1);
+            if (menu.constructor.name === PREVIEW) this._preview(menu);
             return;
         }
 
-        // grow out of the button that opened it
-        const [mw, mh] = actor.get_size();
-        let px = 0.5, py = 0, clickX = null, clickY = null;
-        if (menu.sourceActor && mw > 0 && mh > 0) {
-            const [sx, sy] = menu.sourceActor.get_transformed_position();
-            const [sw, sh] = menu.sourceActor.get_transformed_size();
-            const [fx, fy] = menu._calculatePosition();
-            px = Math.min(1, Math.max(0, (sx + sw / 2 - fx) / mw));
-            py = (sy + sh / 2) <= fy + mh / 2 ? 0 : 1;
-            clickX = sx + sw / 2;
-            clickY = py ? fy + mh : fy;
-        }
-        actor.set_pivot_point(px, py);
+        const { py, clickX, clickY } = this._pivot(menu);
         actor.set_scale(OPEN_SCALE, OPEN_SCALE);
         const hang = py ? -1 : 1;
         this._listen(actor, hang);
@@ -156,6 +151,53 @@ var Menus = class {
 
         this._sway.kick(actor, { x: clickX, y: clickY, amplitude: 9, bendY: 160 * hang, hang: [0, hang] });
         this._stagger(menu, hang);
+    }
+
+    // grow out of the button that opened it
+    _pivot(menu) {
+        const actor = menu.actor;
+        const [mw, mh] = actor.get_size();
+        let px = 0.5, py = 0, clickX = null, clickY = null;
+        if (menu.sourceActor && mw > 0 && mh > 0) {
+            const [sx, sy] = menu.sourceActor.get_transformed_position();
+            const [sw, sh] = menu.sourceActor.get_transformed_size();
+            const [fx, fy] = menu._calculatePosition();
+            px = Math.min(1, Math.max(0, (sx + sw / 2 - fx) / mw));
+            py = (sy + sh / 2) <= fy + mh / 2 ? 0 : 1;
+            clickX = sx + sw / 2;
+            clickY = py ? fy + mh : fy;
+        }
+        actor.set_pivot_point(px, py);
+        return { py, clickX, clickY };
+    }
+
+    // The first preview fades and grows out of its icon; from one icon straight to the next it is
+    // simply there, or sweeping along the dock would blink.
+    _preview(menu) {
+        const next = [...this._previews].some(other => other !== menu && other.isOpen) ||
+            GLib.get_monotonic_time() / 1000 - this._previewClosed < PREVIEW_NEXT_MS;
+        this._previews.add(menu);
+        if (next || !Main.wm.desktop_effects_menus) return;   // the switch the other menus go by
+        const actor = menu.actor;
+        this._pivot(menu);
+        const show = p => {
+            const eased = 1 - (1 - p) ** 4;
+            const scale = PREVIEW_SCALE + (1 - PREVIEW_SCALE) * eased;
+            actor.set_scale(scale, scale);
+            actor.opacity = Math.round(255 * eased);
+        };
+        show(0);
+        let destroyId = 0;
+        const job = tween(this._ticker, PREVIEW_SECONDS, show, () => {
+            this._springs.delete(actor);
+            actor.disconnect(destroyId);
+        });
+        destroyId = actor.connect('destroy', () => {
+            job.cancel();
+            this._springs.delete(actor);
+            this._previews.delete(menu);
+        });
+        this._springs.set(actor, job);
     }
 
     // the open menu answers the pointer like the bar does
@@ -222,6 +264,7 @@ var Menus = class {
 
     _closed(menu) {
         const actor = menu.actor;
+        if (this._previews.delete(menu)) this._previewClosed = GLib.get_monotonic_time() / 1000;
         this._hovers.get(actor)?.();
         this._hovers.delete(actor);
         this._springs.get(actor)?.finish();
