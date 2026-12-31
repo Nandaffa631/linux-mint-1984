@@ -5,10 +5,9 @@
 //     ~/.local/share/glass-wallpaper, so it survives restarts, moved files and unplugged drives. A still
 //     picture is drawn by Cinnamon itself: this extension then has no actor, no timer and no process.
 //  2. Live wallpapers. A child of Muffin's own background actor, so it stays under every window, cloned
-//     into every other background actor (the glass of Blur Cinnamon, overview, expo) so the glass
-//     refracts the moving picture. It stands still whenever it cannot be seen.
-//     Glass blurs its backdrop again on every change, so it clones `back` instead: the same picture,
-//     small, and changing only a few times a second.
+//     into every other background actor (the glass of Blur Cinnamon, overview, expo). There is only this
+//     one picture, so the glass refracts the same moment as the wallpaper beside it, in every frame, fade
+//     and pause. It stands still whenever it cannot be seen.
 
 const { Clutter, Cinnamon, Gio, GLib, Meta } = imports.gi;
 const Main = imports.ui.main;
@@ -72,9 +71,8 @@ class Controller {
         this.iface = new Gio.Settings({ schema_id: 'org.cinnamon.desktop.interface' });
         this.state = { kind: 'static', paused: false };
         this.wall = null;               // only exists while something of ours is on the desktop
-        this.back = null;               // the wall as the glass sees it, see above; never painted itself
         this.layer = null;              // {show, holder, player}: what is on top of the wall
-        this.clones = new Map();        // background actor -> its clone of the wall, or of the back
+        this.clones = new Map();        // background actor -> its clone of the wall
         this.locked = false;
         this.pauseWhy = null;
         this.error = null;
@@ -233,37 +231,22 @@ class Controller {
         let wall = this._ensureWall();
         let holder = new Clutter.Actor({ width: this.screenW, height: this.screenH, opacity: 0 });
         wall.add_child(holder);
-        // a scene draws its own small copy for the glass; anything else is simply cloned
-        let small = { width: this.back.width, height: this.back.height, opacity: 0 };
-        let behind = show.kind === 'shader' ? new Clutter.Actor(small)
-            : new Clutter.Clone(Object.assign({ source: holder }, small));
-        this.back.add_child(behind);
         let layer = { show: Object.assign({}, show), holder, player: null };
         let below = this.layer;
         this.layer = layer;
-        let dropBelow = (parent, child) => {
-            let all = parent.get_children();
-            all.slice(0, all.indexOf(child)).forEach(c => c.destroy());
-        };
-        let fade = () => {
-            let mode = Clutter.AnimationMode.EASE_IN_OUT_QUAD;
-            behind.ease({ opacity: 255, duration: Lib.FADE_MS, mode });
-            holder.ease({
-                opacity: 255, duration: Lib.FADE_MS, mode,
-                onComplete: () => {
-                    if (this.wall !== wall) return;
-                    behind.remove_all_transitions();
-                    behind.opacity = 255;
-                    dropBelow(this.back, behind);           // the clones go before what they show
-                    dropBelow(wall, holder);
-                },
-            });
-        };
+        let fade = () => holder.ease({
+            opacity: 255, duration: Lib.FADE_MS, mode: Clutter.AnimationMode.EASE_IN_OUT_QUAD,
+            onComplete: () => {
+                if (this.wall !== wall) return;
+                let all = wall.get_children();
+                all.slice(0, all.indexOf(holder)).forEach(c => c.destroy());        // what it covers now
+            },
+        });
         try {
             let size = { width: this.screenW, height: this.screenH };
             if (show.kind === 'shader') {
                 layer.player = new Players.ShaderPlayer(holder, show.id, Object.assign({
-                    screenW: this.screenW, screenH: this.screenH, day: this.tone() === 'day' ? 1 : 0, behind,
+                    screenW: this.screenW, screenH: this.screenH, day: this.tone() === 'day' ? 1 : 0,
                 }, size));
                 fade();
             } else if (show.kind === 'frames') {
@@ -294,28 +277,26 @@ class Controller {
             player.free();          // nothing will ask for its frames again
         }
         this.layer = null;
-        // a clone ignores the opacity of what it shows, so the glass needs its own fade
-        this.back.get_children().forEach(c => c.ease({
+        // A clone ignores the opacity of what it shows, but not of what is inside that. So the layers fade
+        // and not the wall, and the glass fades with the desktop.
+        let layers = wall.get_children(), left = layers.length;
+        layers.forEach(c => c.ease({
             opacity: 0, duration: Lib.FADE_MS, mode: Clutter.AnimationMode.EASE_IN_OUT_QUAD,
+            onComplete: () => { if (--left === 0 && this.wall === wall && !this.layer) this._removeWall(); },
         }));
-        wall.ease({
-            opacity: 0, duration: Lib.FADE_MS, mode: Clutter.AnimationMode.EASE_IN_OUT_QUAD,
-            onComplete: () => { if (this.wall === wall && !this.layer) this._removeWall(); },
-        });
     }
 
     _ensureWall() {
         if (this.wall) {
-            this.wall.remove_all_transitions();
-            this.wall.opacity = 255;
+            // a new choice during the last fade: what was going comes back, from where it is
+            if (!this.layer) {
+                this.wall.get_children().forEach(c => c.ease({
+                    opacity: 255, duration: Lib.FADE_MS, mode: Clutter.AnimationMode.EASE_OUT_QUAD,
+                }));
+            }
             return this.wall;
         }
         this.wall = new Clutter.Actor({ width: this.screenW, height: this.screenH, reactive: false, clip_to_allocation: true });
-        this.back = new Clutter.Actor({
-            width: Math.ceil(this.screenW / Lib.GLASS_SCALE), height: Math.ceil(this.screenH / Lib.GLASS_SCALE),
-            reactive: false, clip_to_allocation: true, opacity: 0,
-        });
-        global.background_actor.add_child(this.back);
         global.background_actor.add_child(this.wall);
         this._walk(global.stage, 0);
         return this.wall;
@@ -324,15 +305,12 @@ class Controller {
     _removeWall() {
         this._cancel('release');
         this._cancel('free');
-        this._cancel('sort');
         for (let [bg, clone] of [...this.clones]) {
             this.clones.delete(bg);
             clone.destroy();
         }
         if (this.layer && this.layer.player) this.layer.player.destroy();
         this.layer = null;
-        if (this.back) this.back.destroy();
-        this.back = null;
         if (this.wall) this.wall.destroy();
         this.wall = null;
     }
@@ -351,25 +329,11 @@ class Controller {
 
     _attach(bg) {
         if (!this.wall || this.clones.has(bg) || bg === global.background_actor) return;
-        // a clone stretches what it shows to its own size, so the small back fills the screen again
-        let clone = new Clutter.Clone({
-            source: this._sourceFor(bg), reactive: false, width: this.screenW, height: this.screenH,
-        });
+        let clone = new Clutter.Clone({ source: this.wall, reactive: false });
         if (bg._blurCinnamonGroup) bg.insert_child_below(clone, bg._blurCinnamonGroup);
         else bg.add_child(clone);
         this.clones.set(bg, clone);
         clone.connect('destroy', () => { if (this.clones.get(bg) === clone) this.clones.delete(bg); });
-        // Blur Cinnamon marks its backgrounds only after making them: look again in a moment
-        if (!bg._blurCinnamonGroup) this._after('sort', 0, () => this._sort());
-    }
-
-    // overview and expo show the wallpaper as it is; glass blurs it, and gets the calmer copy
-    _sourceFor(bg) { return bg._blurCinnamonGroup ? this.back : this.wall; }
-    _sort() {
-        for (let [bg, clone] of this.clones) {
-            let source = this._sourceFor(bg);
-            if (clone.get_source() !== source) clone.set_source(source);
-        }
     }
 
     _walk(actor, depth) {

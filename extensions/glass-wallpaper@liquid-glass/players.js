@@ -33,6 +33,15 @@ function removeTick(fn) {
     if (!ticks.size && timeline) timeline.stop();
 }
 function ticking() { return ticks.size; }
+
+// The same count as onBeat() in eyeHost.js (the eyes of the menu and of the card, separate xlets): whoever
+// draws every second frame draws in the same ones.
+const BEAT_GAP = 0.006;
+function onBeat(t) {
+    let beat = global.lgBeat || (global.lgBeat = { at: 0, n: 0 });
+    if (Math.abs(t - beat.at) > BEAT_GAP) { beat.at = t; beat.n++; }
+    return beat.n % 2 === 0;
+}
 function stopTicker() {
     ticks.clear();
     if (timeline) { timeline.stop(); timeline = null; }
@@ -46,7 +55,8 @@ function readText(path) {
 
 // The outer of the two effects. A GLSLEffect runs its shader every time the actor is painted, so the
 // desktop and each glass surface would run it again. This empty effect keeps the shaded picture: the
-// shader runs once per frame, and everyone else (and the half-size upscale) only copies it.
+// shader runs once per frame, and everyone else (and the half-size upscale) only copies it. So the glass
+// can show the scene itself, sharp and at the very moment of the desktop beside it.
 let CopyEffect = null;
 function copyEffect() {
     if (!CopyEffect) {
@@ -97,15 +107,14 @@ function roundEffect(width, height, radius) {
     return fx;
 }
 
-// One actor that a scene draws itself into, at 1/scale of the size it covers. `zoom` is how much of that
-// the actor makes up for by itself.
+// The actor that a scene draws itself into, at 1/scale of the size it covers and stretched to it.
 class Canvas {
-    constructor(parent, id, { width, height, screenW, screenH, radius, scale, zoom }) {
+    constructor(parent, id, { width, height, screenW, screenH, radius, scale }) {
         let w = Math.ceil(width / scale), h = Math.ceil(height / scale);
         // stretching blends the outermost pixels with nothing: keep those just off the screen
-        let bleed = zoom > 1 ? 1 : 0;
+        let bleed = scale > 1 ? 1 : 0;
         this.actor = new Clutter.Actor({
-            x: -bleed * zoom, y: -bleed * zoom, width: w + 2 * bleed, height: h + 2 * bleed, scale_x: zoom, scale_y: zoom,
+            x: -bleed * scale, y: -bleed * scale, width: w + 2 * bleed, height: h + 2 * bleed, scale_x: scale, scale_y: scale,
             background_color: new Clutter.Color({ red: 0, green: 0, blue: 0, alpha: 255 }),
         });
         parent.add_child(this.actor);
@@ -129,18 +138,15 @@ class Canvas {
 }
 
 // A live wallpaper (or its small preview). `screenW/H` is the size the scene is composed for,
-// `width/height` what it covers here. With `behind`, a second small canvas goes there for the glass to
-// clone: whatever the glass shows is blurred again each time it changes, so that copy changes less often.
+// `width/height` what it covers here.
 var ShaderPlayer = class {
-    constructor(parent, id, { width, height, screenW, screenH, day, radius = 0, full = false, behind = null }) {
+    constructor(parent, id, { width, height, screenW, screenH, day, radius = 0, full = false }) {
         this.scene = Lib.sceneById(id);
         this.screenW = screenW;
         this.screenH = screenH;
-        let size = { width, height, screenW, screenH, radius };
-        let scale = full ? 1 : this.scene.scale;
-        this.front = new Canvas(parent, id, Object.assign({ scale, zoom: scale }, size));
-        this.behind = behind ? new Canvas(behind, id, Object.assign({ scale: Lib.GLASS_SCALE, zoom: 1 }, size)) : null;
-        this.actor = this.front.actor;
+        this.canvas = new Canvas(parent, id,
+            { width, height, screenW, screenH, radius, scale: full ? 1 : this.scene.scale });
+        this.actor = this.canvas.actor;
         this.t = 7;                                             // the same moment as the poster stills
         this.day = this.dayTarget = day;
         this.gaze = [new Lib.Spring('gaze', screenW / 2, 0.2), new Lib.Spring('gaze', screenH / 2, 0.2)];
@@ -149,27 +155,26 @@ var ShaderPlayer = class {
         this._last = 0;
         this._beat = 0;
         this._busy = false;
-        this._tick = now => { if (Lib.frameDue(this._last, now, Lib.BUSY_FPS)) this._frame(now); };
+        this._tick = now => {
+            let beat = onBeat(now / 1e6);                       // asked in every frame, or it would not be counted
+            if (beat && Lib.frameDue(this._last, now, Lib.BUSY_FPS)) this._frame(now);
+        };
         this._one = [0];                                        // reused: no garbage per frame
         this._two = [0, 0];
-        this._push(true);
+        this._draw();
     }
 
-    _push(glass) {
-        this._draw(this.front);
-        if (glass && this.behind) this._draw(this.behind);
-    }
-    _draw(canvas) {
+    _draw() {
         this._one[0] = this.t;
-        canvas.set('u_time', this._one);
+        this.canvas.set('u_time', this._one);
         this._one[0] = this.day;
-        canvas.set('u_day', this._one);
+        this.canvas.set('u_day', this._one);
         if (this.scene.pointer) {
             this._two[0] = this.gaze[0].x;
             this._two[1] = this.gaze[1].x;
-            canvas.set('u_pointer', this._two);
+            this.canvas.set('u_pointer', this._two);
         }
-        canvas.fx.queue_repaint();
+        this.canvas.fx.queue_repaint();
     }
 
     // Slow motion runs on a timeout with a period of a few whole refreshes: the shell wakes up 15 or 20
@@ -223,8 +228,7 @@ var ShaderPlayer = class {
             busy = busy || far || Lib.blinking(this.t);
         }
         this.frames++;
-        let every = this.day !== this.dayTarget ? 3 : busy ? this.scene.glass * 2 : this.scene.glass;
-        this._push(this.frames % every === 0 || (this._busy && !busy));     // also once when it settles
+        this._draw();
         this._pace(busy);
     }
 
@@ -232,7 +236,7 @@ var ShaderPlayer = class {
         this.dayTarget = day;
         if (!this.playing) {                                    // standing still: change at once, one repaint
             this.day = day;
-            this._push(true);
+            this._draw();
         }
     }
 
@@ -243,7 +247,6 @@ var ShaderPlayer = class {
         this._pace(false);
     }
     pause() {
-        if (this.playing) this._push(true);                     // the glass stops at the same moment as the scene
         this.playing = false;
         this._stop();
     }
@@ -251,8 +254,7 @@ var ShaderPlayer = class {
     destroy() {
         this.playing = false;
         this._stop();
-        if (this.behind) this.behind.actor.destroy();
-        this.front.actor.destroy();
+        this.actor.destroy();
     }
 };
 

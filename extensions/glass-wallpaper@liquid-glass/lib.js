@@ -1,15 +1,15 @@
 // Glass Wallpaper: the parts with no shell imports, so tests/wallpaper.test.js can run them with cjs.
 
 // The scenes shipped with the extension, best first. `scale` 2 renders at half resolution. `fps` is what
-// their slow motion needs (a whole number of 60 Hz refreshes, so it stays even); `glass`: every how many
-// of those frames the blurred copy behind the glass follows, because blurring it is the expensive part.
+// their slow motion needs, a whole number of 60 Hz refreshes, so it stays even: a searchlight moves about
+// 1.5 pixels per frame at most. The glass follows every frame and is blurred again for it, so one frame
+// more per second costs about 1 % of a processor core.
 var SCENES = [
-    { id: 'searchlights', title: 'Searchlights', scale: 1, fps: 20, glass: 3 },     // full size: the skyline has fine edges
-    { id: 'iris', title: 'The eye', scale: 1, fps: 15, glass: 4, pointer: true },   // full size: lashes and iris fibres
-    { id: 'smoke', title: 'Smoke', scale: 2, fps: 20, glass: 3 },
+    { id: 'searchlights', title: 'Searchlights', scale: 1, fps: 20 },       // full size: the skyline has fine edges
+    { id: 'iris', title: 'The eye', scale: 1, fps: 15, pointer: true },     // full size: lashes and iris fibres
+    { id: 'smoke', title: 'Smoke', scale: 2, fps: 20 },
 ];
 var BUSY_FPS = 30;                // while the eye turns or blinks, and at dusk and dawn
-var GLASS_SCALE = 4;              // the copy behind the glass is drawn at a quarter of the size
 var LOOP = 1200;                  // seconds; must match LOOP in shaders/common.glsl
 var FADE_MS = 300;                // cross-fade between wallpapers
 var FREE_AFTER_S = 45;            // paused this long: the video decoder is ended

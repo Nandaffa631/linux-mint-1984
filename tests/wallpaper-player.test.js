@@ -1,6 +1,6 @@
 #!/usr/bin/cjs
 // The live wallpaper players and the controller against a made-up shell with its own clock, so the
-// frame rates, the calmer copy behind the glass and the clean-up can be checked without a desktop:
+// frame rates, the picture behind the glass and the clean-up can be checked without a desktop:
 //   cjs tests/wallpaper-player.test.js
 const RealGLib = imports.gi.GLib;
 const System = imports.system;
@@ -34,7 +34,8 @@ const GLib = {
     random_int: () => nextId++,
     file_get_contents: RealGLib.file_get_contents, file_test: () => false, FileTest: { EXISTS: 1 },
     get_home_dir: () => '/nowhere', get_user_data_dir: () => '/nowhere', get_user_config_dir: () => '/nowhere',
-    get_user_state_dir: () => '/nowhere',
+    get_user_state_dir: () => '/nowhere', get_user_runtime_dir: () => '/nowhere', uuid_string_random: () => 'x', unlink() {},
+    MappedFile: { new: () => ({ get_bytes: () => ({ new_from_bytes: at => ({ at }) }) }) },
 };
 class Obj {
     constructor() { this._handlers = []; }
@@ -45,16 +46,27 @@ class Obj {
 class Actor extends Obj {
     constructor(props = {}) {
         super();
-        this.children = []; this.effects = []; this.parent = null; this.opacity = 255; this.redraws = 0; this.eases = [];
+        this.children = []; this.effects = []; this.parent = null; this._opacity = 255; this.redraws = 0; this.eases = [];
         Object.assign(this, props);
         live.add(this);
+    }
+    get opacity() { return this._opacity; }
+    set opacity(v) {
+        if (v === this._opacity) return;
+        this._opacity = v;
+        this.queue_redraw();
     }
     add_child(c) { ok(!c.parent, 'a child has one parent'); c.parent = this; this.children.push(c); }
     insert_child_below(c, other) { c.parent = this; this.children.splice(this.children.indexOf(other), 0, c); }
     get_children() { return [...this.children]; }
     add_effect(e) { e.actor = this; this.effects.push(e); }
-    ease(p) { this.eases.push(Object.assign({ due: now + p.duration * 1000 }, p)); }
-    remove_all_transitions() { this.eases = []; }
+    // like environment.js: a new one takes over from where it is, and nothing to do is done at once
+    ease({ opacity, duration, onComplete }) {
+        this.eases = [];
+        if (opacity !== this.opacity) this.eases = [{ from: this.opacity, to: opacity, start: now, us: duration * 1000, onComplete }];
+        else if (onComplete) onComplete();
+    }
+    set_content_scaling_filters() {}
     destroy() {
         ok(live.delete(this), 'destroyed once');
         this.emit('destroy');
@@ -69,10 +81,22 @@ class Actor extends Obj {
             for (let c of live) if (c instanceof Clone && c.source === a) c.queue_redraw();
         }
     }
+    // What this actor puts on the screen: every scene or video frame in it with its real opacity
+    picture(opacity = this.opacity) {
+        let own = this.effects.filter(e => e.uniforms.u_time).map(e => [e.uniforms, opacity]);
+        if (this.content && this.content.shown) own.push([this.content.shown, opacity]);
+        return own.concat(...this.children.map(c => c.picture(opacity * c.opacity / 255)));
+    }
 }
 class Clone extends Actor {
-    get_source() { return this.source; }
-    set_source(s) { this.source = s; }
+    // Clutter paints the source with the opacity of the clone instead of its own
+    picture(opacity = this.opacity) { return this.source.picture(opacity); }
+}
+class Image {
+    set_bytes(bytes) {
+        this.shown = bytes;
+        for (let a of [...live]) if (a.content === this) a.queue_redraw();
+    }
 }
 class Timeline extends Obj {
     set_repeat_count() {}
@@ -88,15 +112,42 @@ class GLSLEffect {
 }
 class BackgroundActor extends Actor {}
 
+// the video decoder: it answers every 'n' with the number of the buffer it filled, a little later
+let decoders = [];
+class Subprocess {
+    constructor() { this.lines = ['ready']; this.next = 0; this.reader = null; decoders.push(this); }
+    static new() { return new Subprocess(); }
+    get_stdin_pipe() {
+        return { close() {}, write_all: () => { GLib.timeout_add(0, 5, () => { this.say(`${this.next++ % 2}`); return false; }); } };
+    }
+    get_stdout_pipe() { return this; }
+    say(line) { this.lines.push(line); this.pump(); }
+    pump() {
+        if (!this.reader || !this.lines.length) return;
+        let done = this.reader, line = this.lines.shift();
+        this.reader = null;
+        done({ read_line_finish_utf8: () => [line] }, null);
+    }
+    get_identifier() { return '1'; }
+    send_signal() {}
+    wait_async() {}
+}
+
 const gi = {
-    Clutter: { Actor, Clone, Timeline, Color: class {}, AnimationMode: {} },
+    Clutter: {
+        Actor, Clone, Timeline, Image, Color: class {}, AnimationMode: {}, ContentGravity: {}, ScalingFilter: {},
+    },
     Cinnamon: { GLSLEffect, SnippetHook: {} },
     GObject: { registerClass: (meta, cls) => cls },
     Meta: {
         X11BackgroundActor: BackgroundActor, WindowType: { DESKTOP: 1, DOCK: 2, NORMAL: 0 }, MaximizeFlags: { BOTH: 3 },
     },
-    Cogl: {}, St: {}, GLib,
-    Gio: { Settings: class extends Obj { get_string() { return 'LiquidGlass-Dark'; } get_boolean() { return true; } } },
+    Cogl: { PixelFormat: {} }, St: {}, GLib,
+    Gio: {
+        Settings: class extends Obj { get_string() { return 'LiquidGlass-Dark'; } get_boolean() { return true; } },
+        Subprocess, SubprocessFlags: {},
+        DataInputStream: { new: p => ({ read_line_async: (prio, cancel, done) => { p.reader = done; p.pump(); } }) },
+    },
 };
 BackgroundActor.new_for_display = () => new BackgroundActor();
 const global = {
@@ -120,7 +171,7 @@ function load(name, exportsList) {
     return fn(fakeImports, what => ({ './lib': Lib, './players': Players, './picker': {} })[what], global);
 }
 let Players = null;
-Players = load('players', 'setDir, ShaderPlayer, ticking, stopTicker');
+Players = load('players', 'setDir, ShaderPlayer, FramePlayer, ticking, stopTicker');
 Players.setDir(ext);
 const { Controller } = load('extension', 'Controller');
 
@@ -136,9 +187,11 @@ function run(seconds, each) {
         }
         [...timelines].forEach(t => t.emit('new-frame'));
         for (let a of [...live]) {
-            for (let e of a.eases.filter(x => x.due <= now)) {
-                a.eases = a.eases.filter(x => x !== e);
-                a.opacity = e.opacity;
+            for (let e of a.eases) {
+                let p = Math.min(1, (now - e.start) / e.us);
+                a.opacity = e.from + (e.to - e.from) * p;
+                if (p < 1) continue;
+                a.eases = [];
                 if (e.onComplete) e.onComplete();
             }
         }
@@ -150,13 +203,12 @@ const near = (a, b, by, what) => ok(Math.abs(a - b) <= by, `${what}: ${a}, expec
 // ---- the player ----------------------------------------------------------------------------------------------------
 const size = { width: 1366, height: 768, screenW: 1366, screenH: 768, day: 0 };
 for (let scene of Lib.SCENES) {
-    let parent = new Actor(), behind = new Actor();
-    let p = new Players.ShaderPlayer(parent, scene.id, Object.assign({ behind }, size));
-    ok(p.behind.actor.width === 342 && !(p.behind.actor.scale_x > 1), `${scene.id}: the copy for the glass is small`);
-    let f = p.front.actor, k = f.scale_x;
+    let parent = new Actor();
+    let p = new Players.ShaderPlayer(parent, scene.id, size);
+    let f = p.actor, k = f.scale_x;
     ok(f.x <= 0 && f.y <= 0 && f.x + f.width * k >= 1366 && f.y + f.height * k >= 768, `${scene.id}: it covers the screen`);
     ok(k === 1 || (f.x < 0 && f.x + f.width * k > 1366), `${scene.id}: a stretched edge stays off the screen`);
-    parent.redraws = behind.redraws = 0;
+    parent.redraws = 0;
     run(2);
     ok(parent.redraws === 0, `${scene.id}: nothing is drawn before play()`);
     p.play();
@@ -169,29 +221,26 @@ for (let scene of Lib.SCENES) {
     run(9.5);
     let blinks = scene.pointer ? 2 * 0.44 * (Lib.BUSY_FPS - scene.fps) : 0;
     near(parent.redraws, scene.fps * 10 + blinks, scene.fps * 0.8, `${scene.id}: frames in ten seconds`);
-    ok(behind.redraws <= 7.5 * 10, `${scene.id}: the glass is blurred ${behind.redraws} times in ten seconds`);
-    ok(behind.redraws >= 3 * 10, `${scene.id}: but it does follow`);
 
-    // dusk: quick, on the frame clock, and the glass ends on the final light
+    // dusk: quick, on the frame clock
     p.setDay(1);
     run(0.3);
     ok(Players.ticking() === 1, `${scene.id}: dusk uses the frame clock`);
     run(0.7);
-    ok(p.front.fx.uniforms.u_day[0] === 1 && p.behind.fx.uniforms.u_day[0] === 1, `${scene.id}: day everywhere`);
+    ok(p.canvas.fx.uniforms.u_day[0] === 1, `${scene.id}: it ends on the full day`);
+    parent.redraws = 0;
     p.pause();
     ok(sources.size === 0 && timelines.size === 0, `${scene.id}: a pause leaves no clock running`);
-    ok(p.behind.fx.uniforms.u_time[0] === p.front.fx.uniforms.u_time[0], `${scene.id}: the glass stops at the same moment`);
-    parent.redraws = 0;
     let stopped = p.t;
     run(5);
     ok(parent.redraws === 0, `${scene.id}: nothing is drawn while paused`);
     p.setDay(0);
-    ok(p.behind.fx.uniforms.u_day[0] === 0, `${scene.id}: a paused scene changes at once`);
+    ok(p.canvas.fx.uniforms.u_day[0] === 0 && parent.redraws === 1, `${scene.id}: a paused scene changes at once`);
     p.play();
     run(0.2);
     ok(p.t - stopped < 0.3, `${scene.id}: the pause does not count as time`);
     p.destroy();
-    ok(sources.size === 0 && timelines.size === 0 && behind.children.length === 0, `${scene.id}: destroy leaves nothing`);
+    ok(sources.size === 0 && timelines.size === 0 && parent.children.length === 0, `${scene.id}: destroy leaves nothing`);
 }
 
 {   // the gaze: smooth while the pointer moves, calm again afterwards
@@ -212,7 +261,7 @@ for (let scene of Lib.SCENES) {
 {   // a preview in the picker has no glass
     let parent = new Actor();
     let p = new Players.ShaderPlayer(parent, 'smoke', { width: 212, height: 120, screenW: 1366, screenH: 768, day: 0, radius: 12, full: true });
-    ok(p.behind === null && p.actor.width === 212, 'a preview is drawn at its own size');
+    ok(p.actor.width === 212 && p.actor.scale_x === 1, 'a preview is drawn at its own size');
     p.play();
     run(0.5);
     p.destroy();
@@ -231,28 +280,66 @@ for (let scene of Lib.SCENES) {
     c.show({ kind: 'shader', id: 'searchlights' });
     let player = c.layer.player;
     ok(player.playing, 'a visible scene plays');
-    ok(glassBefore.children.length === 2 && glassBefore.children[0].source === c.back, 'glass that was there shows the back');
-    ok(glassBefore.children[0].width === 1366, 'stretched to the screen');
+    ok(glassBefore.children.length === 2 && glassBefore.children[0].source === c.wall, 'glass that was there shows the wall');
+    ok(c.wall.width === 1366 && c.wall.height === 768, 'at the size of the screen');
 
     let overview = gi.Meta.X11BackgroundActor.new_for_display({});
     let glass = gi.Meta.X11BackgroundActor.new_for_display({});
     glass._blurCinnamonGroup = new Actor();
     glass.add_child(glass._blurCinnamonGroup);
-    run(0.1);
-    ok(overview.children[0].source === c.wall, 'the overview shows the wall');
-    ok(glass.children[0].source === c.back, 'new glass shows the back');
-    run(1);
-    ok(c.wall.children.length === 1 && c.back.children.length === 1, 'one layer after the fade');
-    ok(c.back.children[0].opacity === 255 && c.back.opacity === 0, 'the back is only seen through clones');
+    ok(overview.children[0].source === c.wall && glass.children[0].source === c.wall, 'so do the overview and new glass');
+    ok(glass.children[1] === glass._blurCinnamonGroup, 'below what Blur Cinnamon puts there');
 
-    glass.redraws = overview.redraws = 0;
-    run(5);
-    near(overview.redraws, 100, 4, 'the overview follows every frame');
-    ok(glass.redraws >= 28 && glass.redraws <= 38, `the glass is blurred ${glass.redraws} times in five seconds`);
+    // Refresh by refresh: the glass is drawn again when the desktop is, and only then, and shows the same
+    // moment at the same strength.
+    let look = a => JSON.stringify(a.picture().filter(([, opacity]) => opacity > 0));
+    let drawn, late, apart;
+    let inStep = (seconds, what) => {
+        [glass, glassBefore, global.background_actor].forEach(a => { a.redraws = 0; });
+        drawn = late = apart = 0;
+        run(seconds, () => {
+            let now = global.background_actor.redraws;
+            if (now !== glass.redraws || now !== glassBefore.redraws) late++;
+            if (now) drawn++;
+            [glass, glassBefore, global.background_actor].forEach(a => { a.redraws = 0; });
+            let desktop = look(global.background_actor);
+            if (look(glass) !== desktop || look(glassBefore) !== desktop) apart++;
+        });
+        ok(late === 0 && apart === 0, `${what}: the glass is ${late} times late and ${apart} times another picture`);
+    };
+    inStep(1, 'the first fade');
+    ok(c.wall.children.length === 1, 'one layer after the fade');
+    inStep(5, 'searchlights');
+    near(drawn, 100, 4, 'the glass follows every frame of the scene');
+    player.setDay(1);
+    inStep(1, 'dawn');
+    ok(player.day === 1, 'and it is day');
+    player.setDay(0);
+    inStep(0.3, 'half of dusk');
+    player.pause();
+    inStep(1, 'paused in the middle of dusk');
+    ok(drawn === 0, 'a pause draws nothing, on the desktop or behind the glass');
+    c._update();
 
     c.show({ kind: 'shader', id: 'iris' });
-    run(1);
-    ok(!player.playing && c.wall.children.length === 1 && c.back.children.length === 1, 'the old scene is gone');
+    inStep(0.15, 'half of a cross-fade');
+    ok(c.wall.children.length === 2, 'two layers meanwhile');
+    inStep(1, 'the other half');
+    ok(!player.playing && c.wall.children.length === 1, 'the old scene is gone');
+    player = c.layer.player;
+    pointer = [100, 700];
+    inStep(1, 'the eye turns');
+    ok(player.gaze[0].x < 110, 'and looks at the pointer');
+
+    c.show({ kind: 'frames', id: 'v', frames: '/x', width: 640, height: 360, fps: 30 });
+    inStep(1, 'a video fades in');
+    inStep(2, 'a video');
+    near(drawn, 60, 4, 'every frame of it');
+    c.layer.player.pause();
+    inStep(1, 'a paused video');
+    ok(drawn === 0, 'draws nothing');
+    c.show({ kind: 'shader', id: 'iris' });
+    inStep(1, 'back to a scene');
     player = c.layer.player;
 
     // pausing
@@ -268,8 +355,8 @@ for (let scene of Lib.SCENES) {
     windows = [aWindow({ is_fullscreen: () => true })];
     c._update();
     ok(!player.playing, 'a full screen game pauses it');
-    let half = x => aWindow({ get_frame_rect: () => ({ x, y: 40, width: 683, height: 650 }) });
-    windows = [half(0), half(683)];
+    let tile = x => aWindow({ get_frame_rect: () => ({ x, y: 40, width: 683, height: 650 }) });
+    windows = [tile(0), tile(683)];
     c._update();
     ok(!player.playing, 'two tiled halves pause it');
     windows = [];
@@ -282,13 +369,18 @@ for (let scene of Lib.SCENES) {
 
     // back to a still picture, with a change of mind half way through the fade
     c._release();
-    run(0.1);
+    inStep(0.1, 'fading to a still picture');
+    let half = c.wall.children[0].opacity;
+    ok(half > 0 && half < 255 && c.wall.opacity === 255, `half way (${half.toFixed()})`);
     c.show({ kind: 'shader', id: 'smoke' });
-    run(1);
-    ok(c.layer && c.layer.player.playing && c.wall.opacity === 255, 'a new choice during the last fade');
+    ok(c.wall.children[0].opacity === half, 'a new choice during the last fade: no jump');
+    inStep(1, 'and it comes back');
+    ok(c.layer && c.layer.player.playing && c.wall.children.length === 1 && c.wall.children[0].opacity === 255, 'to the new scene');
     c._release();
+    inStep(0.29, 'the last fade');
     run(1);
-    ok(c.wall === null && c.back === null && c.clones.size === 0, 'a still picture leaves nothing of ours');
+    ok(c.wall === null && c.clones.size === 0, 'a still picture leaves nothing of ours');
+    ok(glass.children.length === 1 && overview.children.length === 0, 'also not in the glass');
     ok(sources.size === 0 && timelines.size === 0, 'and no clock');
     [overview, glass].forEach(a => a.destroy());
     ok(live.size === before, `no actor is left behind (${live.size - before})`);

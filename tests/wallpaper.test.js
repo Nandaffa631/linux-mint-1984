@@ -63,7 +63,7 @@ const shader = name => imports.byteArray.toString(GLib.file_get_contents(GLib.bu
     [here, '..', 'extensions', 'glass-wallpaper@liquid-glass', 'shaders', name + '.glsl']))[1]);
 for (let s of Lib.SCENES) {
     ok(60 % s.fps === 0 && s.fps < Lib.BUSY_FPS, `${s.id}: ${s.fps} fps is a whole number of refreshes`);
-    ok(s.fps / s.glass <= 7, `${s.id}: the glass follows at most 7 times a second`);
+    ok(s.fps <= 20, `${s.id}: every frame blurs all the glass again, so not more than it needs`);
 }
 ok(shader('iris').includes('mod(u_time + 4.0, 12.0), b = mod(u_time + 71.0, 80.0)'), 'blinking() has the clocks of the shader');
 ok(!Lib.blinking(7) && Lib.blinking(7.95) && Lib.blinking(8.3) && !Lib.blinking(8.4), 'the first blink');

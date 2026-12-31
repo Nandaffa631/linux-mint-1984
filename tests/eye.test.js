@@ -318,15 +318,13 @@ test('minitrue: 7% of ordinary blinks become a happy pop, without a lid jump', (
 });
 
 // An eye on glass: every drawing makes the glass beside it blur again.
-test('a calm eye draws every second frame while the pointer is far, and misses nothing', () => {
-    let b = brain(), drawn = '', lids = '', skipped = 0, draws = 0, frames = 0, last = '', late = 0;
+test('an eye keeps to every second frame while the pointer is far, and misses nothing', () => {
+    let b = brain(), drawn = '', lids = '', draws = 0, frames = 0, last = '', late = 0;
     drive(b, 4, t => { let x = Math.min(t, 2) * 400; return { x, y: 760, dx: x - 700, dy: 650 }; }, (t, r) => {
         let key = b.key(), now = key.split(',').slice(3).join();
         frames++;
-        if (key !== drawn && Host.drawDue({ calm: true, distance: 700, moving: r.moving, sameLids: now === lids, skipped })) {
-            drawn = key; lids = now; skipped = 0; draws++;
-        } else {
-            skipped++;
+        if (key !== drawn && Host.drawDue({ distance: 700, moving: r.moving, sameLids: now === lids, beat: frames % 2 === 0 })) {
+            drawn = key; lids = now; draws++;
         }
         if (now !== lids) late++;
         if (!r.moving) check(drawn === key, 'it rests on an old picture');
@@ -335,9 +333,31 @@ test('a calm eye draws every second frame while the pointer is far, and misses n
     check(drawn === last, 'the last step is drawn');
     check(late === 0, 'a lid waited ' + late + ' times');
     check(draws < frames * 0.6, `${draws} drawings in ${frames} frames`);
-    let due = o => Host.drawDue(Object.assign({ calm: true, distance: 700, moving: true, sameLids: true, skipped: 0 }, o));
-    check(!due({}) && due({ skipped: 1 }), 'every second frame');
-    check(due({ distance: 60 }) && due({ calm: false }), 'near, or not on glass: every frame');
+    let due = o => Host.drawDue(Object.assign({ distance: 700, moving: true, sameLids: true, beat: false }, o));
+    check(!due({}) && due({ beat: true }), 'every second frame');
+    check(due({ distance: 60 }), 'near the pointer: every frame');
+});
+
+test('two eyes and the wallpaper that looks at the pointer draw in the same frames, late ones too', () => {
+    // each xlet has its own copy of onBeat and its own place in the frame; the count is shared
+    let shell = {};
+    let copy = f => new Function('global', `${/function onBeat[^]*?\n}/.exec(read(f))[0].replace(/BEAT_GAP/g, '0.006')}; return onBeat;`)(shell);
+    let askers = [copy(EXT + '/eyeHost.js'), copy(DESK + '/eyeHost.js'),
+        copy(ROOT + '/extensions/glass-wallpaper@liquid-glass/players.js')];
+    let t = 50, drawn = 0, split = 0, before = null, same = 0;
+    for (let frame = 0; frame < 600; frame++) {
+        t += frame % 97 === 0 ? 0.05 : frame % 41 === 0 ? 0.0117 : 1 / 60;
+        // not always all three, not always in the same order
+        let asked = askers.filter((_, i) => i === 0 || (frame >> i) % 5 !== 0);
+        if (frame % 7 === 0) asked.reverse();
+        let answers = asked.map((ask, i) => ask(t + i * 0.0012));
+        if (answers.some(a => a !== answers[0])) split++;
+        if (answers[0] === before) same++;
+        before = answers[0];
+        if (answers[0]) drawn++;
+    }
+    check(split === 0, `${split} frames in which they did not agree`);
+    check(drawn === 300 && same === 0, `${drawn} of 600 frames, ${same} out of turn`);
 });
 
 print(`${count - failed}/${count} passed`);

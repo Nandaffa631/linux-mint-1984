@@ -21,7 +21,7 @@ function seconds() { return GLib.get_monotonic_time() / 1e6; }
 
 // ---- when to run --------------------------------------------------------------------------------
 
-// env: tick() moves the eye one step and returns { moving, wake }; frames(on) starts or stops the
+// env: tick(inFrame) moves the eye one step and returns { moving, wake }; frames(on) starts or stops the
 // frame clock; later(s, fn) is a one-shot timer that returns its cancel function; pointer() is
 // [x, y]; now() is seconds.
 var Loop = class {
@@ -35,13 +35,13 @@ var Loop = class {
     poke() {
         if (this.paused || this.dead) return;
         this.disarm();
-        let r = this.env.tick();
+        let r = this.env.tick(false);
         if (r.moving) this.run(true); else this.rest(r.wake);
     }
 
     frame() {
         if (!this.running) return;
-        let r = this.env.tick();
+        let r = this.env.tick(true);
         if (!r.moving) this.rest(r.wake);
     }
 
@@ -145,13 +145,23 @@ function watchIdle(fn) {
 
 // ---- the eye on an actor ------------------------------------------------------------------------
 
-// Drawing an eye that lies on glass can make glass beside it blur again. While the pointer is far away such
-// a `calm` eye turns by fractions of a pixel per frame, so every second frame is enough: counted in frames,
-// because by the clock a late frame would allow the next one, and keep them all late. Lids and moods are
-// drawn at once, and so is the last step of a movement.
+// Whoever may do with every second frame draws in the same ones: the eye in the menu button, the one on the
+// card and the live wallpaper that looks at the pointer. Taking turns, two of them would still make the
+// screen draw 60 times a second. Each keeps this function (they are separate xlets) and shares the count in
+// global.lgBeat. Counted in frames, because by the clock a late frame would allow the next one, and keep them
+// all late: the first to ask in a frame counts it, the others follow within a few milliseconds.
+var BEAT_GAP = 0.006;
+function onBeat(t) {
+    let beat = global.lgBeat || (global.lgBeat = { at: 0, n: 0 });
+    if (Math.abs(t - beat.at) > BEAT_GAP) { beat.at = t; beat.n++; }
+    return beat.n % 2 === 0;
+}
+
+// While the pointer is far away an eye turns by fractions of a pixel per frame, so it keeps to the beat.
+// Lids and moods are drawn at once, and so is the last step of a movement.
 var FAR = 160;
-function drawDue({ calm, distance, moving, sameLids, skipped }) {
-    return !calm || distance < FAR || !moving || !sameLids || skipped >= 1;
+function drawDue({ distance, moving, sameLids, beat }) {
+    return distance < FAR || !moving || !sameLids || beat;
 }
 
 // opts: E (the glassEye module), area (St.DrawingArea), brain (EyeBrain options), pop (Pop options or
@@ -163,11 +173,10 @@ var Eye = class {
         this.area = opts.area;
         this.sense = opts.sense;
         this.shown = opts.shown;
-        this.calm = !!opts.calm;
         this.brain = new this.E.EyeBrain(opts.brain);
         this.pop = opts.pop ? new Pop(this.brain, opts.pop) : null;
         this.squash = new this.E.Spring(320, 22, 1, 0.001);
-        this.drawn = ''; this.lids = ''; this.skipped = 0; this.colour = null; this.t = seconds();
+        this.drawn = ''; this.lids = ''; this.colour = null; this.t = seconds();
         this.locked = false; this.errors = 0;
 
         this.timeline = new Clutter.Timeline({ duration: 1000 });
@@ -175,7 +184,7 @@ var Eye = class {
         this.frameId = this.timeline.connect('new-frame', () => this.loop.frame());
 
         this.loop = new Loop({
-            tick: () => this.tick(),
+            tick: inFrame => this.tick(inFrame),
             frames: on => { if (on) this.timeline.start(); else this.timeline.stop(); },
             later: (s, fn) => {
                 let id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, Math.round(s * 1000), () => {
@@ -226,9 +235,10 @@ var Eye = class {
         this.poke();
     }
 
-    tick() {
+    tick(inFrame) {
         try {
             let t = seconds();
+            let beat = inFrame && onBeat(t);        // asked in every frame, or it would not be counted
             let [x, y] = global.get_pointer();
             let [ax, ay] = this.area.get_transformed_position();
             let [aw, ah] = this.area.get_transformed_size();
@@ -241,12 +251,9 @@ var Eye = class {
             this.t = t;
             let key = this.brain.key() + ',' + Math.round(this.squash.x * 200), moving = r.moving || squashing;
             let lids = key.split(',').slice(3).join();              // all but where it looks and the pupil
-            if (key !== this.drawn && drawDue({ calm: this.calm, distance: Math.hypot(dx, dy), moving,
-                                                sameLids: lids === this.lids, skipped: this.skipped })) {
-                this.drawn = key; this.lids = lids; this.skipped = 0;
+            if (key !== this.drawn && drawDue({ distance: Math.hypot(dx, dy), moving, sameLids: lids === this.lids, beat })) {
+                this.drawn = key; this.lids = lids;
                 this.area.queue_repaint();
-            } else {
-                this.skipped++;
             }
             return { moving, wake: r.wake };
         } catch (e) {
