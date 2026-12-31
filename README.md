@@ -88,12 +88,13 @@ Backups are in `~/.local/state/mint1984/`. A file you changed after installing i
 | Glass | One recipe for dock, bar, menus, tooltips, notifications, OSD, Alt+Tab, widgets and dialogs | `extensions/blur-cinnamon-patched`, `scripts/glass-preset` |
 | Dock | Centered pill, icons grow under the pointer, launch hop, dots under open apps, hides over maximised windows | `extensions/mac-dock-fx@liquid-glass`, dock patch |
 | Top bar | A pill that floats below the screen edge and leans towards the pointer | `extensions/mac-dock-fx@liquid-glass` |
-| Motion | The glass sways and ripples when you click or something lands, then stops | `extensions/mac-dock-fx@liquid-glass` |
+| Motion | The glass gives a little when something opens, lands or is pressed. Only the Ministry of Truth ripples | `extensions/mac-dock-fx@liquid-glass` |
 | Window animations | Open, close, maximize, tile; minimize into the dock icon | `extensions/glass-motion@liquid-glass`, Magic Lamp patch |
 | Menu eye | An eye on the menu button, see below | `extensions/big-brother-eye@liquid-glass` |
 | Wallpapers | Three live scenes, your own pictures, GIFs and videos, a picker | `extensions/glass-wallpaper@liquid-glass`, `scripts/glass-wallpaper` |
 | Session | StandBy, sleep and the LocalSend drop target without waiting helper programs | `extensions/glass-session@liquid-glass` |
 | Control Center | Quick switches and volume | `applets/control-center@liquid-glass` |
+| Liquid Glass | The look of the glass, changed while you watch | `apps/glass-control`, `extensions/blur-cinnamon-patched/6.0/live.js` |
 | Widgets | Clock, calendar, system, now playing, LocalSend, Ministry of Truth | `desklets/glass-widgets@liquid-glass`, `apps/glass-widgets-editor` |
 | StandBy | Full screen clock with six faces | `scripts/glass-standby`, `standby/` |
 | Ministry of Truth | A small local helper on Ollama | `apps/ministry-of-truth` |
@@ -104,6 +105,14 @@ Backups are in `~/.local/state/mint1984/`. A file you changed after installing i
 ### The menu eye
 
 The pupil follows the pointer anywhere on the screen. It blinks, opens wider when the pointer is near, and looks around if the pointer stays still while you type. It turns red and frowns while the menu is open, and goes half-lidded while Gaming Mode is on. It stops after five seconds without input, when it is covered and on the lock screen.
+
+### The glass
+
+Every surface is one drop of clear glass, drawn by one shader (`extensions/blur-cinnamon-patched/6.0/refraction.glsl`). The body magnifies what is behind it a little. In the last pixels before the edge the picture folds over and its colours part. A lamp at the top left leaves a stroke of light in the rim, and the light it gathers comes out at the opposite corner, orange on one side and blue on the other. Its strength and colour come from the scene behind the glass, so a searchlight passing by lights it up.
+
+The glass answers the pointer: it swells under it, sinks when you press, and its light leans after it. Only the Ministry of Truth is water: its window and its widget ripple where you touch them.
+
+Text stays readable whatever is behind the glass: under it the brightness is held on the readable side, at 4.5:1 or better in every setting (`tests/glass-shader-check.py`).
 
 ## Everyday use
 
@@ -140,10 +149,17 @@ The reference machine also has the keys below. The installer does not set them. 
 
 ```bash
 glass-appearance light | dark | toggle | status
-glass-preset 1984 | liquid | classic | original | status
 ```
 
-`1984` is the default glass, `liquid` is stronger, `classic` is softer, and `original` returns the values from before the first switch.
+For the glass itself open Liquid Glass, from its tile in Control Center or from the menu. Pick a preset or move one of the nine sliders, and the whole desktop follows while you drag. The panel is glass too, and what you leave it at is kept. Double-click a slider to put it back.
+
+The same presets work from a terminal:
+
+```bash
+glass-preset 1984 | marble | bubble | water | frosted | original | status
+```
+
+`1984` is the default, `marble` the clearest and thickest, `bubble` thin with soap colours, `water` bends the most, `frosted` is milky. `original` returns the values from before the first switch. `liquid` and `classic` from earlier versions still work and mean `water` and `frosted`.
 
 ### Wallpapers
 
@@ -162,7 +178,7 @@ glass-wallpaper remove ID        # restore ID brings it back for a while
 
 The live scenes are `searchlights`, `iris` and `smoke`, each with a day and a night version. A picture of yours that you set from anywhere (the picker, System Settings, the file manager) is copied to `~/.local/share/glass-wallpaper`, so it survives a restart, a moved file or an unplugged drive. Pictures that come with Mint are used where they are, and nothing is copied while the wallpaper slideshow is on. GIFs and videos are converted once; only the first 20 seconds are used, at 30 frames a second or less.
 
-Live wallpapers stand still when windows hide them (one that is maximised or full screen, or two tiled halves), on the lock screen, in Gaming Mode and when animations are off. They run at 15 to 20 frames a second, and at 30 while the eye turns or blinks. The login screen is not changed.
+Live wallpapers stand still when windows hide them (one that is maximised or full screen, or two tiled halves), on the lock screen, in Gaming Mode and when animations are off. They run at 15 to 20 frames a second, and at 30 while the eye turns or blinks, and the glass above them shows the same moment in every frame. The login screen is not changed.
 
 ### StandBy and sleep
 
@@ -198,14 +214,14 @@ Ministry of Truth answers short questions with a local model. Give any Ollama mo
 
 Measured on the reference machine (Ryzen 5 2600, RX 580, 1366x768) for the Cinnamon process with everything on. Memory is its proportional share (PSS), CPU is the share of one core.
 
-| State | Memory | CPU |
+| State, 1984.2 | Memory | CPU |
 |---|---|---|
 | Idle, still wallpaper | 184 MB after a start, 226 MB after a long test session | 1 to 2% |
 | Live wallpaper visible | 184 MB after a start | 12 to 16% |
 
-In 1984.1 a live wallpaper took 31 to 50%, measured the same way. More than half of that went into blurring the glass above it again for every frame; now the glass follows a small copy a few times a second.
+In 1984.2 the glass followed a live wallpaper only a few times a second. It now follows every frame and is drawn in one pass instead of four, and a frame costs about the same as before: 7 ms of one core, 1 ms of it for the glass. That makes 17 to 25% with a live wallpaper while the mouse rests. While it moves over the empty desktop the two eyes follow it, which makes 22% with a still picture and 34 to 40% with a live wallpaper. Over glass, or near an eye, everything there moves at 60 frames a second and it is more, up to about 60% with the main menu open.
 
-Two background programs that older versions kept running (26 MB together) are gone; the session extension starts them only when they are needed. Windows that redraw all the time, such as a video or a spinner, cost more with glass on screen, because the glass above them is drawn again too. `bash scripts/ram-report.sh` and `bash scripts/wallpaper-cost.sh` show the numbers for your machine.
+Two background programs that older versions kept running (26 MB together) are gone; the session extension starts them only when they are needed. Windows that redraw all the time, such as a video or a spinner, cost more with glass on screen, because the glass above them is drawn again too. `bash scripts/ram-report.sh` and `bash scripts/wallpaper-cost.sh` show the numbers for your machine, and `bash scripts/checks/who-redraws.sh` says what asks for the frames.
 
 ## Troubleshooting
 

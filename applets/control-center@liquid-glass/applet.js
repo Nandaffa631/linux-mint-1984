@@ -11,6 +11,7 @@
 //   Display, Settings   cinnamon-settings [display]
 //   Wallpaper       the picker of glass-wallpaper@liquid-glass (Backgrounds settings without it)
 //   StandBy         ~/.local/bin/glass-standby (full-screen clock)
+//   Liquid Glass    ~/.local/bin/glass-control (the sliders of the glass)
 //   Sleep           systemctl suspend (real sleep; a key press wakes the PC to the lock screen)
 //   Sound           wpctl (PipeWire) volume + mute of the default output
 // Uses only short-lived subprocesses and Gio.Settings (no long-lived service clients).
@@ -27,6 +28,7 @@ const Util = imports.misc.util;
 const GLASS_PROFILE = GLib.get_home_dir() + '/.local/bin/glass-profile';
 const GAMING_STATE = GLib.get_user_state_dir() + '/glass-profile/saved';
 const GLASS_APPEARANCE = GLib.get_home_dir() + '/.local/bin/glass-appearance';
+const GLASS_CONTROL = GLib.get_home_dir() + '/.local/bin/glass-control';
 const GLASS_STANDBY = GLib.get_home_dir() + '/.local/bin/glass-standby';
 
 function run(argv, cb) {
@@ -210,9 +212,13 @@ class ControlCenterApplet extends Applet.IconApplet {
             this._closeThen(() => Util.spawn(['systemctl', 'suspend']));
         });
         sleep.set(false, 'Sleep now');
-        for (let [a, b] of [[this.wifi, this.dnd], [this.night, this.gaming], [this.mic, this.look], [standby, sleep]]) {
+        let glass = new Tile('glass-control-symbolic', 'Liquid Glass', () => {
+            this.menu.close(); Util.spawn([GLASS_CONTROL]);
+        });
+        glass.set(false, 'Shape, light and colours');
+        for (let tiles of [[this.wifi, this.dnd], [this.night, this.gaming], [this.mic, this.look], [standby, sleep], [glass]]) {
             let row = new St.BoxLayout({style: 'spacing: 10px;'});
-            row.add_child(a.actor); row.add_child(b.actor);
+            for (let t of tiles) row.add_child(t.actor);
             root.add_child(row);
         }
 
@@ -253,7 +259,7 @@ class ControlCenterApplet extends Applet.IconApplet {
         card.add_child(sliderRow);
         root.add_child(card);
 
-        for (let t of [this.wifi, this.dnd, this.night, this.gaming, this.mic, this.look, standby, sleep,
+        for (let t of [this.wifi, this.dnd, this.night, this.gaming, this.mic, this.look, standby, sleep, glass,
                        shot, settings, display, wallpaper]) this._answers(t.actor, t.bubble);
         this._answers(this.muteBtn, this.muteIcon);
 

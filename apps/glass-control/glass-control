@@ -1,0 +1,1106 @@
+#!/usr/bin/python3
+"""glass-control: the sliders of the liquid glass (liquid-glass-project).
+
+A small glass window with a row of presets and nine sliders. The glass itself lives in Cinnamon
+(extensions/blur-cinnamon-patched/6.0/live.js); every change goes there over D-Bus and is on the whole
+desktop with the next frame, so the desktop is the preview. The file ~/.config/liquid-glass/look.json is
+written by Cinnamon when a drag ends.
+
+The knobs and the presets are drawn as marbles of the very glass they stand for. That is plain GTK and
+cairo on purpose: no web view, so the window is there at once and costs a fraction of the memory.
+"""
+import json
+import math
+import os
+import sys
+
+import cairo
+import gi
+
+gi.require_version('Gtk', '3.0')
+gi.require_version('Gdk', '3.0')
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
+
+try:
+    gi.require_version('GdkX11', '3.0')
+    from gi.repository import GdkX11
+except (ImportError, ValueError):
+    GdkX11 = None
+
+APP_ID = 'org.liquidglass.GlassControl'
+PROGRAM = 'glass-control'
+WM_CLASS = 'Glass-control'         # what the window manager sees; glass-preset lists it for Blur Cinnamon
+
+# key, name, what it does; None is a gap: the body of the glass, its light, its movement
+SLIDERS = (
+    ('depth', 'Roundness', 'From a flat slab to a thick, round marble'),
+    ('refraction', 'Bending', 'How strongly the glass bends what is behind it'),
+    ('clarity', 'Clarity', 'From frosted to perfectly clear'),
+    ('tint', 'Milkiness', 'A white veil inside the glass'),
+    None,
+    ('light', 'Inner light', 'Light that is bent and gathered inside the glass'),
+    ('reflection', 'Reflections', 'Bright and dark lines along the edge'),
+    ('dispersion', 'Edge colours', 'How far the colours split at the edge'),
+    ('iridescence', 'Soap colours', 'The film of colours on a soap bubble'),
+    None,
+    ('touch', 'Reaction', 'How much the glass swells under the pointer'),
+)
+KEYS = tuple(row[0] for row in SLIDERS if row)
+PRESET_NAMES = {'1984': '1984', 'marble': 'Marble', 'bubble': 'Bubble', 'water': 'Water', 'frosted': 'Frosted'}
+NO_ANSWER = 'Cinnamon is not answering, so the glass stays as it is.'
+GLASS_OFF = 'The glass is switched off, as in Gaming Mode. It can be changed when it is back.'
+PLAIN = dict.fromkeys(KEYS, 0.5)    # what the sliders show while there is nobody to ask
+
+WIDTH = 380
+PAD = 18                    # the corner radius of the glass
+ROW = 36
+KNOB = 10                   # radius of a knob at rest
+KNOB_ROOM = 19              # from the edge of a slider to the middle of its knob: room to swell
+MARBLE = 21                 # radius of a preset
+GLIDE_S = 0.25              # live.js takes the same time for a preset
+MAX_FRAME_S = 1 / 30        # a late frame slows things down and never makes them jump
+MARBLE_MS = 66              # the knobs take on a new look this often; they move on every frame
+KNOCK_S = 2                 # how often a panel without an answer asks again
+SAVE_MS = 400               # after the last arrow key or wheel step; a drag saves when it ends
+
+
+def near(a, b):
+    return all(abs(a[key] - b[key]) < 0.0005 for key in KEYS)
+
+
+def ease_out(x):
+    return 1 - (1 - min(1.0, max(0.0, x))) ** 3
+
+
+# ---- the glass in Cinnamon ------------------------------------------------------------------------
+
+class Link:
+    """The look of the glass over D-Bus. Changes go out at most once per frame and one at a time: while
+    Cinnamon has not answered, newer values replace those still waiting, and the last ones always go."""
+
+    DEST, PATH, IFACE = 'org.Cinnamon', '/org/liquidglass/Look', 'org.liquidglass.Look'
+
+    def __init__(self, bus, frames, on_changed, on_gone):
+        self.bus = bus
+        self.frames = frames            # frames(True) asks for a call of tick() on every frame
+        self.on_changed = on_changed    # somebody else changed the glass, or it is back
+        self.on_gone = on_gone
+        self.waiting = {}
+        self.in_flight = 0
+        self.ticking = False
+        if bus:
+            bus.signal_subscribe(self.DEST, self.IFACE, 'Changed', self.PATH, None,
+                                 Gio.DBusSignalFlags.NONE, self._signal)
+
+    def get(self):
+        """The state of the glass, or None. Waits for the answer, but not for long."""
+        if not self.bus:
+            return None
+        try:
+            reply = self.bus.call_sync(self.DEST, self.PATH, self.IFACE, 'Get', None, None,
+                                       Gio.DBusCallFlags.NO_AUTO_START, 600, None)
+            state = json.loads(reply.unpack()[0])
+            for look in [state['look'], state['saved'], *state['presets'].values()]:
+                if any(not isinstance(look[key], (int, float)) for key in KEYS):
+                    return None
+            return state
+        except (GLib.Error, ValueError, KeyError, TypeError, AttributeError):
+            return None
+
+    def push(self, values):
+        self.waiting.update(values)
+        if not self.ticking:
+            self.ticking = True
+            self.frames(True)
+            if not self.in_flight:
+                self._send()                # the first change does not wait for a frame
+
+    def tick(self):
+        if self.waiting and not self.in_flight:
+            self._send()
+        elif not self.waiting:
+            self.ticking = False
+            self.frames(False)
+        return self.ticking
+
+    def flush(self):
+        if self.waiting:
+            self._send()
+
+    def save(self):
+        self.flush()                        # calls on one connection arrive in order
+        self._call('Save')
+
+    def preset(self, name):
+        self.waiting.clear()
+        self._call('Preset', name)
+
+    def _send(self):
+        values, self.waiting = self.waiting, {}
+        self._call('Set', json.dumps(values))
+
+    def _call(self, method, text=None):
+        if not self.bus:
+            return
+        self.in_flight += 1
+        self.bus.call(self.DEST, self.PATH, self.IFACE, method, GLib.Variant('(s)', (text,)) if text is not None else None,
+                      None, Gio.DBusCallFlags.NO_AUTO_START, 3000, None, self._answered)
+
+    def _answered(self, bus, result):
+        self.in_flight -= 1
+        try:
+            bus.call_finish(result)
+        except GLib.Error:
+            self.waiting.clear()
+            self.on_gone()
+
+    def _signal(self, bus, sender, path, iface, name, args):
+        try:
+            state = json.loads(args.unpack()[0])
+        except ValueError:
+            return
+        if state.get('by') != bus.get_unique_name():
+            self.on_changed(state)
+
+
+# ---- motion ---------------------------------------------------------------------------------------
+
+class Knob:
+    """How a knob moves: it is under the pointer at every moment, swells while it is held, stretches with
+    speed and settles. Positions are pixels; time is summed from delivered frames."""
+
+    def __init__(self):
+        self.lag, self.lag_v = 0.0, 0.0             # pixels between the value and the knob on its way there
+        self.swell, self.swell_v = 0.0, 0.0
+        self.stretch, self.stretch_v = 0.0, 0.0
+        self.held = False
+        self.moved = 0.0                            # pixels the value moved since the last frame
+        self.still = True
+
+    def jump(self, pixels):
+        """The value is somewhere else at once; the knob runs after it."""
+        self.lag -= pixels
+        self.still = False
+
+    def drag(self, pixels):
+        self.moved += pixels
+        self.still = False
+
+    def hold(self, held):
+        self.held = held
+        self.still = False
+
+    def rest(self):
+        self.lag = self.lag_v = self.swell_v = self.stretch = self.stretch_v = self.moved = 0.0
+        self.swell = 1.0 if self.held else 0.0
+        self.still = True
+
+    def frame(self, dt):
+        dt = min(max(dt, 0.0), MAX_FRAME_S)
+        if dt <= 0:
+            return
+        before, target = self.lag, 1.0 if self.held else 0.0
+        for _ in range(4):
+            h = dt / 4
+            self.lag_v += (-1100 * self.lag - 62 * self.lag_v) * h
+            self.lag += self.lag_v * h
+            self.swell_v += (-420 * (self.swell - target) - 24 * self.swell_v) * h
+            self.swell += self.swell_v * h
+        speed = abs(self.moved + self.lag - before) / dt
+        self.moved = 0.0
+        pull = min(1.0, speed / 1500)
+        for _ in range(4):
+            self.stretch_v += (-300 * (self.stretch - pull) - 19 * self.stretch_v) * h
+            self.stretch += self.stretch_v * h
+        if (abs(self.lag) < 0.1 and abs(self.lag_v) < 4 and abs(self.swell - target) < 0.004
+                and abs(self.swell_v) < 0.05 and abs(self.stretch) < 0.004 and abs(self.stretch_v) < 0.05):
+            self.rest()
+
+    def radii(self):
+        """Half width and half height. The volume stays about the same while it stretches."""
+        s = self.stretch
+        return KNOB + 5.0 * self.swell + 3.2 * s, KNOB + 3.0 * self.swell - 2.0 * s
+
+
+# ---- drawing --------------------------------------------------------------------------------------
+
+WHITE, BLACK, WARM = (1, 1, 1), (0, 0, 0), (1, 1, 0.97)
+LX, LY = -0.6, -0.8                 # the light comes from above, a little from the left
+ACCENT = {False: (0.04, 0.52, 1.0), True: (0.0, 0.48, 1.0)}
+INK = {False: (1, 1, 1), True: (0.114, 0.114, 0.122)}       # by light appearance
+
+
+def radial(stops, x=0, y=0, radius=1, fx=None, fy=None):
+    g = cairo.RadialGradient(x if fx is None else fx, y if fy is None else fy, 0, x, y, radius)
+    for at, rgb, alpha in stops:
+        g.add_color_stop_rgba(at, *rgb, alpha)
+    return g
+
+
+def fade(x0, y0, x1, y1, *stops):
+    """A mask that lets a direction through."""
+    g = cairo.LinearGradient(x0, y0, x1, y1)
+    for at, alpha in stops:
+        g.add_color_stop_rgba(at, 0, 0, 0, min(1, alpha))
+    return g
+
+
+def ring(at, width, rgb, alpha):
+    return radial([(at - width, rgb, 0), (at - width * 0.4, rgb, alpha * 0.62), (at, rgb, alpha),
+                   (min(1, at + width * 0.4), rgb, alpha * 0.62), (min(1, at + width), rgb, 0)])
+
+
+def draw_marble(cr, look, light):
+    """The glass of a look as a ball: the unit circle around the origin."""
+    depth, clarity, split, inner, rim, soap, veil = (
+        look[k] for k in ('depth', 'clarity', 'dispersion', 'light', 'reflection', 'iridescence', 'tint'))
+    cr.save()
+    cr.arc(0, 0, 1, 0, 2 * math.pi)
+    cr.clip()
+    # thick glass darkens towards its edge
+    edge = (0.20 + 0.34 * rim) * (0.55 + 0.45 * depth) * (0.8 if light else 1)
+    cr.set_source(radial([(0, BLACK, 0), (0.78 - 0.35 * depth, BLACK, edge * 0.10), (0.90, BLACK, edge * 0.8), (1, BLACK, edge)]))
+    cr.paint()
+    milk = min(1, 0.14 * (1 - clarity) + 0.74 * veil)
+    cr.set_source(radial([(0, WHITE, milk * 0.80), (0.6, WHITE, milk * 0.86), (1, WHITE, milk)]))
+    cr.paint()
+    if soap > 0.01:                 # bands that follow the thickness of the film, which hangs down
+        stops = []
+        for n in range(17):
+            r = n / 16
+            rgb = [0.675 + 0.325 * math.cos(2 * math.pi * (r * r * 1.35 + 0.05 + k)) for k in (0, 0.33, 0.67)]
+            stops.append((r, rgb, soap * (0.12 + 0.64 * r ** 3)))
+        cr.set_source(radial(stops, fx=-0.18, fy=-0.42))
+        cr.paint()
+    if split > 0.01:                # colours part where the light leaves
+        for n, rgb in enumerate(((1, 0.25, 0.15), (0.2, 1, 0.35), (0.25, 0.45, 1))):
+            cr.set_source(ring(0.80 + 0.10 * split * (n - 1), 0.09 + 0.05 * split, rgb,
+                               (0.20 + 0.60 * split) * (0.35 + 0.65 * clarity)))
+            cr.mask(fade(0, 0, -LX, -LY, (0, 0), (0.55, 0.35), (1, 1)))
+    # light, gathered on the far side
+    far = 0.56 * (0.5 + 0.5 * depth)
+    cr.set_source(radial([(0, WARM, min(1, inner * (0.45 + 0.60 * depth))), (0.22, WARM, inner * (0.36 + 0.46 * depth)),
+                          (0.5, WHITE, inner * 0.24), (1, WHITE, 0)],
+                         -LX * far, -LY * far, 0.62 - 0.22 * depth + 0.25 * (1 - clarity)))
+    cr.paint()
+    cr.set_source(radial([(0, WHITE, 0), (0.45, WHITE, inner * 0.05), (0.80, WHITE, inner * 0.42),
+                          (0.95, WHITE, inner * 0.30), (1, WHITE, inner * 0.12)]))
+    cr.mask(fade(0, 0, -LX, -LY, (0, 0), (1, 1)))
+    # a soft box above, and its answer below
+    cr.set_source(radial([(0.86, WHITE, 0), (0.955, WHITE, 1), (1, WHITE, 0.85)]))
+    cr.mask(fade(LX, LY, -LX * 0.2, -LY * 0.2, (0, 0.25 + rim), (0.45, rim * 0.6), (1, 0)))
+    cr.set_source(radial([(0.88, WHITE, 0), (0.965, WHITE, 1), (1, WHITE, 0.7)]))
+    cr.mask(fade(-LX, -LY, -LX * 0.25, -LY * 0.25, (0, 0.12 + rim * 0.8), (1, 0)))
+    cr.set_source(ring(0.76 - 0.06 * depth, 0.13 + 0.05 * depth, WHITE, 1))
+    cr.mask(fade(LX * 0.52, LY * 0.52, LX * 0.80, LY * 0.80, (0, 0), (1, rim * (0.45 + 0.65 * depth))))
+    cr.restore()
+
+
+def draw_shadow(cr, rx, ry, strength):
+    """Below a marble, never inside it: the glass is clear."""
+    cr.save()
+    cr.set_fill_rule(cairo.FILL_RULE_EVEN_ODD)
+    cr.rectangle(-3 * rx, -3 * ry, 6 * rx, 6 * ry)
+    cr.save()
+    cr.scale(rx, ry)
+    cr.arc(0, 0, 1, 0, 2 * math.pi)
+    cr.restore()
+    cr.clip()
+    cr.translate(0, 1 + strength * 2)
+    cr.scale(1.2 + 1.1 * rx, 1.2 + 1.1 * ry)
+    cr.set_source(radial([(0, BLACK, strength), (0.80, BLACK, strength), (0.90, BLACK, strength * 0.30), (1, BLACK, 0)]))
+    cr.paint()
+    cr.restore()
+
+
+def rail(cr, x0, x1, y, half):
+    cr.new_sub_path()
+    cr.arc(x0, y, half, math.pi / 2, 3 * math.pi / 2)
+    cr.arc(x1, y, half, -math.pi / 2, math.pi / 2)
+    cr.close_path()
+
+
+def marble_picture(look, light, scale=1):
+    """The marble of all knobs with its shadow, twice as large as a knob at rest: every slider shows the
+    same glass, so it is drawn once and only stretched on the way."""
+    size, big = int(4 * KNOB_ROOM * scale), 2 * scale
+    surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
+    cr = cairo.Context(surface)
+    cr.translate(size / 2, size / 2)
+    cr.scale(big, big)
+    draw_shadow(cr, KNOB, KNOB, 0.20 if light else 0.30)
+    cr.scale(KNOB, KNOB)
+    draw_marble(cr, look, light)
+    return surface
+
+
+def draw_slider(cr, width, height, share, knob, bend, light, picture=None, focus=False):
+    """share: where the knob is, 0 to 1. bend: how much the marble enlarges the rail. Without a picture
+    the slider is asleep."""
+    awake = picture is not None
+    ink, y = INK[light], height / 2
+    x0, x1 = KNOB_ROOM, width - KNOB_ROOM
+    x = x0 + share * (x1 - x0)
+    rx, ry = knob.radii()
+    groove = (*BLACK, 0.12 if light else 0.26)
+    filled = (*ink, (0.80 if light else 0.94) if awake else 0.30)
+    half = 2.5
+
+    # the rail, everywhere but behind the marble, which shows it in its own way
+    cr.save()
+    cr.set_fill_rule(cairo.FILL_RULE_EVEN_ODD)
+    cr.rectangle(0, 0, width, height)
+    cr.save()
+    cr.translate(x, y)
+    cr.scale(rx, ry)
+    cr.new_sub_path()
+    cr.arc(0, 0, 1, 0, 2 * math.pi)
+    cr.restore()
+    cr.clip()
+    cr.set_fill_rule(cairo.FILL_RULE_WINDING)
+    rail(cr, x0 - KNOB + half, x1 + KNOB - half, y, half)
+    cr.set_source_rgba(*groove)
+    cr.fill_preserve()
+    cr.set_source_rgba(*ink, 0.20)
+    cr.fill()
+    rail(cr, x0 - KNOB + half, max(x, x0 - KNOB + half), y, half)
+    cr.set_source_rgba(*filled)
+    cr.fill()
+    cr.restore()
+
+    if focus:
+        cr.save()
+        cr.translate(x, y)
+        cr.scale(rx + 3.5, ry + 3.5)
+        cr.arc(0, 0, 1, 0, 2 * math.pi)
+        cr.restore()
+        cr.set_source_rgb(*ACCENT[light])
+        cr.set_line_width(2)
+        cr.stroke()
+
+    cr.save()
+    cr.translate(x, y)
+    # through the glass the rail is thicker in the middle and runs out at the rim
+    cr.save()
+    cr.scale(rx, ry)
+    cr.arc(0, 0, 1, 0, 2 * math.pi)
+    cr.clip()
+    bulge = half / ry * (1.15 + 1.25 * bend)
+    for side, rgba in ((-1, filled), (1, (*ink, 0.24))):
+        cr.move_to(0, -bulge)
+        cr.curve_to(side * 0.50, -bulge, side * 0.78, -bulge * 0.70, side, -half / ry * 0.55)
+        cr.line_to(side, half / ry * 0.55)
+        cr.curve_to(side * 0.78, bulge * 0.70, side * 0.50, bulge, 0, bulge)
+        cr.curve_to(0.16, bulge * 0.5, 0.16, -bulge * 0.5, 0, -bulge)       # the end of the filling curves
+        cr.set_source_rgba(*rgba)
+        cr.fill()
+    cr.restore()
+    if awake:
+        middle = picture.get_width() / 2
+        cr.scale(rx / KNOB * KNOB_ROOM / middle, ry / KNOB * KNOB_ROOM / middle)
+        cr.set_source_surface(picture, -middle, -middle)
+        cr.paint()
+    else:
+        cr.scale(rx, ry)
+        cr.arc(0, 0, 0.94, 0, 2 * math.pi)
+        cr.set_source_rgba(*ink, 0.35)
+        cr.set_line_width(1.2 / rx)
+        cr.stroke()
+    cr.restore()
+
+
+def draw_preset(cr, width, height, look, light, picked=False, focus=False, scale=1.0):
+    cr.translate(width / 2, height / 2)
+    if picked or focus:
+        cr.arc(0, 0, MARBLE + 4, 0, 2 * math.pi)
+        cr.set_source_rgba(*(ACCENT[light] if focus else INK[light]), 1 if focus else 0.92)
+        cr.set_line_width(2 if focus else 1.5)
+        cr.stroke()
+    cr.scale(scale, scale)
+    draw_shadow(cr, MARBLE, MARBLE, 0.16)
+    cr.scale(MARBLE, MARBLE)
+    draw_marble(cr, look, light)
+
+
+# ---- widgets --------------------------------------------------------------------------------------
+
+class Slider(Gtk.Scale):
+    """A GtkScale with its keyboard, its wheel and its accessibility, but our own drawing and dragging."""
+    __gtype_name__ = 'GlassSlider'
+
+    def __init__(self, panel, key, name, about):
+        super().__init__(orientation=Gtk.Orientation.HORIZONTAL, draw_value=False,
+                         adjustment=Gtk.Adjustment(value=0.5, lower=0, upper=1, step_increment=0.01, page_increment=0.1))
+        self.panel, self.key = panel, key
+        self.knob = Knob()
+        self.grab = None                # pixels from the pointer to the middle of the knob while dragging
+        self.quiet = False
+        self.last = self.get_value()
+        self._tick = self._at = 0
+        self.get_accessible().set_name(name)
+        self.get_accessible().set_description(about)
+        self.set_round_digits(-1)
+        self.connect('value-changed', self._on_value)
+        self.connect('button-press-event', self._on_press)
+        self.connect('motion-notify-event', self._on_motion)
+        self.connect('button-release-event', self._on_release)
+        self.connect('grab-broken-event', self._on_release)
+        self.connect('unmap', lambda *_: self._stop())
+
+    def do_get_preferred_width(self):
+        return 160, 160
+
+    def do_get_preferred_height(self):
+        return ROW, ROW
+
+    def do_size_allocate(self, allocation):
+        Gtk.Scale.do_size_allocate(self, allocation)
+        self.set_clip(allocation)       # a theme's knob may reach further, and redraw the neighbours with it
+
+    def do_draw(self, cr):
+        width, height = self.get_allocated_width(), self.get_allocated_height()
+        run = max(1, width - 2 * KNOB_ROOM)
+        share = min(1.0, max(0.0, self.get_value() + self.knob.lag / run))
+        draw_slider(cr, width, height, share, self.knob, self.panel.look['refraction'], self.panel.light,
+                    self.panel.marble() if self.panel.awake else None, self.has_visible_focus())
+        return False
+
+    def put(self, value):
+        """A value that is news from elsewhere, not a change to pass on."""
+        self.quiet = True
+        self.set_value(value)
+        self.quiet = False
+
+    def _run(self):
+        return max(1, self.get_allocated_width() - 2 * KNOB_ROOM)
+
+    def _on_value(self, *_):
+        moved, self.last = (self.get_value() - self.last) * self._run(), self.get_value()
+        if not self.quiet:
+            if self.grab is None or self.grab == 'landing':
+                self.knob.jump(moved)
+            else:
+                self.knob.drag(moved)
+            self.panel.slid(self)
+            self._start()
+        self.queue_draw()
+
+    def _on_press(self, _, event):
+        if event.button != 1:
+            return True
+        self.grab_focus()
+        window = self.get_toplevel()
+        if isinstance(window, Gtk.Window):
+            window.set_focus_visible(False)     # the ring is for the keyboard
+        if event.type == Gdk.EventType._2BUTTON_PRESS:
+            self._let_go()
+            self.panel.restore(self.key)
+            return True
+        if event.type != Gdk.EventType.BUTTON_PRESS:
+            return True
+        self.panel.hold(self.key)
+        middle = KNOB_ROOM + self.get_value() * self._run()
+        offset = middle - event.x
+        if abs(offset) > KNOB + 3:              # beside the knob: it comes to the pointer
+            self.grab, offset = 'landing', 0.0
+            self.set_value((event.x - KNOB_ROOM) / self._run())
+        self.grab = offset
+        self.knob.hold(True)
+        self._start()
+        return True
+
+    def _on_motion(self, _, event):
+        if self.grab is not None:
+            self.set_value((event.x + self.grab - KNOB_ROOM) / self._run())
+        return True
+
+    def _on_release(self, *_):
+        if self.grab is not None:
+            self._let_go()
+            self.panel.save()
+        return True
+
+    def _let_go(self):
+        self.grab = None
+        self.knob.hold(False)
+        self._start()
+
+    def _start(self):
+        if not self.panel.animate():
+            self.knob.rest()
+            self.queue_draw()
+        elif not self._tick and self.get_mapped():
+            self._at = 0
+            self._tick = self.add_tick_callback(self._on_frame)
+
+    def _on_frame(self, _, clock):
+        now = clock.get_frame_time()
+        self.knob.frame((now - self._at) / 1e6 if self._at else 1 / 60)
+        self._at = now
+        self.queue_draw()
+        if self.knob.still:
+            self._tick = 0
+            return False
+        return True
+
+    def _stop(self):
+        if self._tick:
+            self.remove_tick_callback(self._tick)
+        self._tick = 0
+        self.knob.rest()
+
+
+class Preset(Gtk.ToggleButton):
+    """A marble made of the preset's glass, with its name below."""
+    __gtype_name__ = 'GlassPreset'
+
+    def __init__(self, panel, name, look):
+        super().__init__(relief=Gtk.ReliefStyle.NONE)
+        self.panel, self.preset, self.look = panel, name, look
+        self.quiet = False
+        self.size, self.speed, self._tick, self._at = 1.0, 0.0, 0, 0
+        self.set_can_focus(True)
+        self.get_style_context().add_class('preset')
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        self.ball = Gtk.DrawingArea()
+        self.ball.set_size_request(2 * MARBLE + 12, 2 * MARBLE + 12)
+        self.ball.connect('draw', self._on_draw)
+        box.pack_start(self.ball, False, False, 0)
+        box.pack_start(Gtk.Label(label=PRESET_NAMES.get(name, name.capitalize())), False, False, 0)
+        self.add(box)
+        self.connect('toggled', self._on_toggled)
+        self.connect('state-flags-changed', lambda *_: self._start())
+        self.connect('focus-in-event', lambda *_: self.ball.queue_draw())
+        self.connect('focus-out-event', lambda *_: self.ball.queue_draw())
+
+    def mark(self, on):
+        if on != self.get_active():
+            self.quiet = True
+            self.set_active(on)
+            self.quiet = False
+            self.ball.queue_draw()
+
+    def _on_toggled(self, _):
+        if not self.quiet:
+            self.panel.pick(self.preset)    # which one is on is decided by the look, not by the click
+
+    def _on_draw(self, area, cr):
+        draw_preset(cr, area.get_allocated_width(), area.get_allocated_height(), self.look, self.panel.light,
+                    self.get_active(), self.has_visible_focus(), self.size)
+        return False
+
+    def _start(self):                   # it dips under the finger, like the icons in the Control Center
+        self.ball.queue_draw()
+        if not self._tick and self.get_mapped() and self.panel.animate():
+            self._at = 0
+            self._tick = self.add_tick_callback(self._on_frame)
+
+    def _on_frame(self, _, clock):
+        now = clock.get_frame_time()
+        dt = min(MAX_FRAME_S, (now - self._at) / 1e6) if self._at else 1 / 60
+        self._at = now
+        target = 0.88 if self.get_state_flags() & Gtk.StateFlags.ACTIVE else 1.0
+        for _ in range(4):
+            self.speed += (-420 * (self.size - target) - 26 * self.speed) * dt / 4
+            self.size += self.speed * dt / 4
+        if abs(self.size - target) < 0.002 and abs(self.speed) < 0.05:
+            self.size, self.speed, self._tick = target, 0.0, 0
+        self.ball.queue_draw()
+        return bool(self._tick)
+
+
+CSS = b"""
+#glass-control { background: transparent; }
+#glass-control * { font-family: "Inter", sans-serif; outline: none; }
+.panel { padding: 12px 18px 14px 18px; border-radius: 18px; color: #ffffff; }
+.panel.solid { background-color: rgba(24, 24, 28, 0.95); }
+.panel label { font-size: 13px; font-weight: 500; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35); }
+.panel .title { font-size: 15px; font-weight: 600; }
+.panel .number { color: rgba(255, 255, 255, 0.80); font-size: 12px; }
+.panel .preset label { color: rgba(255, 255, 255, 0.86); font-size: 12px; }
+.panel .preset:checked label { color: #ffffff; font-weight: 600; }
+.panel button { background: none; border: none; box-shadow: none; color: inherit; min-width: 0; min-height: 0; padding: 0; }
+.panel .preset:hover, .panel .preset:active, .panel .preset:checked { background: none; box-shadow: none; }
+.panel .preset:hover label { color: #ffffff; }
+.panel .flat { border-radius: 14px; transition: background-color 80ms ease-out; }
+.panel .undo { padding: 0 11px; }
+.panel .flat:hover { background-color: rgba(255, 255, 255, 0.16); }
+.panel .flat:active { background-color: rgba(255, 255, 255, 0.26); }
+.panel .flat:disabled label { color: rgba(255, 255, 255, 0.45); }
+.panel .flat.ringed { box-shadow: 0 0 0 2px #0a84ff; }
+.panel.asleep .name, .panel.asleep .number { color: rgba(255, 255, 255, 0.60); }
+
+.panel.light { color: #1d1d1f; }
+.panel.light.solid { background-color: rgba(248, 248, 250, 0.96); }
+.panel.light label { text-shadow: 0 1px 2px rgba(255, 255, 255, 0.45); }
+.panel.light .number { color: rgba(29, 29, 31, 0.80); }
+.panel.light .preset label { color: rgba(29, 29, 31, 0.86); }
+.panel.light .preset:hover label, .panel.light .preset:checked label { color: #1d1d1f; }
+.panel.light .flat:hover { background-color: rgba(0, 0, 0, 0.08); }
+.panel.light .flat:active { background-color: rgba(0, 0, 0, 0.15); }
+.panel.light .flat:disabled label { color: rgba(29, 29, 31, 0.45); }
+.panel.light .flat.ringed { box-shadow: 0 0 0 2px #007aff; }
+.panel.light.asleep .name, .panel.light.asleep .number { color: rgba(29, 29, 31, 0.60); }
+"""
+
+
+# ---- the desktop around us ------------------------------------------------------------------------
+
+def settings_of(schema):
+    source = Gio.SettingsSchemaSource.get_default()
+    return Gio.Settings.new(schema) if source and source.lookup(schema, True) else None
+
+
+def glass_enabled():
+    """Whether Blur Cinnamon is switched on at all. Gaming Mode switches it off."""
+    cinnamon = settings_of('org.cinnamon')
+    return bool(cinnamon) and 'BlurCinnamon@klangman' in cinnamon.get_strv('enabled-extensions')
+
+
+def compositor_glass():
+    """True when Blur Cinnamon will draw glass behind our window; without it the window paints itself."""
+    if not glass_enabled():
+        return False
+    path = os.path.join(GLib.get_user_config_dir(), 'cinnamon', 'spices', 'BlurCinnamon@klangman', 'BlurCinnamon@klangman.json')
+    try:
+        with open(path, encoding='utf-8') as f:
+            settings = json.load(f)
+        return bool(settings['enable-window-effects']['value']) and any(
+            row.get('enabled') and row.get('application') in (WM_CLASS, PROGRAM + '.desktop')
+            for row in settings['windows-inclusion-list']['value'])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def widgets_on(bus):
+    """The widgets on the desktop as (x, y, width, height), or nothing."""
+    script = ("JSON.stringify(global.settings.get_strv('enabled-desklets').map(s => { let p = s.split(':');"
+              " let d = imports.ui.deskletManager.get_object_for_instance(p[1]);"
+              " return d ? [+p[2], +p[3], Math.round(d.actor.width), Math.round(d.actor.height)] : null; }).filter(x => x))")
+    try:
+        ok, text = bus.call_sync('org.Cinnamon', '/org/Cinnamon', 'org.Cinnamon', 'Eval', GLib.Variant('(s)', (script,)),
+                                 None, Gio.DBusCallFlags.NO_AUTO_START, 600, None).unpack()
+        return [tuple(int(v) for v in row[:4]) for row in json.loads(json.loads(text))] if ok else []
+    except (GLib.Error, ValueError, TypeError, AttributeError):
+        return []
+
+
+def best_place(area, size, widgets, margin=16):
+    """Where the window hides the least of the widgets it changes; among equals, the outermost and highest."""
+    left, top = area[0] + margin, area[1] + margin
+    right = max(left, area[0] + area[2] - size[0] - margin)
+    bottom = max(top, area[1] + area[3] - size[1] - margin)
+
+    def hidden(x, y):
+        return sum(max(0, min(x + size[0], wx + w) - max(x, wx)) * max(0, min(y + size[1], wy + h) - max(y, wy))
+                   for wx, wy, w, h in widgets)
+    places = [(x, y) for x in [right, *range(right, left, -8), left] for y in [*range(top, bottom, 8), bottom]]
+    return min(places, key=lambda p: (hidden(*p), min(p[0] - left, right - p[0]), p[1] - top))
+
+
+# ---- the window -----------------------------------------------------------------------------------
+
+class Panel:
+    """The window and what it knows. The look on the sliders is always the one the glass is told to have."""
+
+    def __init__(self, bus, quit_app):
+        self.quit_app = quit_app
+        self.link = Link(bus, self._frames_for_link, self._news, self.fall_asleep)
+        self.look = dict(PLAIN)
+        self.base = '1984'
+        self.presets = {}
+        self.opened = None              # (look, base) that was saved when the window opened
+        self.awake = False
+        self.light = False
+        self.glide = None               # [from, to, seconds, send]
+        self.unsaved = False
+        self.sliders, self.numbers, self.buttons = {}, {}, {}
+        self._marble = None
+        self._link_tick = self._glide_tick = self._glide_at = self._save_id = self._marble_id = self._knock_id = 0
+        self.theme = settings_of('org.cinnamon.theme')
+        self._build()
+        if self.theme:
+            self.theme.connect('changed::name', lambda *_: self._appearance())
+        self._appearance()
+        self.wake()
+
+    def animate(self):
+        settings = Gtk.Settings.get_default()
+        return settings is None or settings.get_property('gtk-enable-animations')
+
+    # ---- building ----
+    def _build(self):
+        provider = Gtk.CssProvider()
+        provider.load_from_data(CSS)
+        win = Gtk.Window(type=Gtk.WindowType.TOPLEVEL, title='Liquid Glass')
+        Gtk.StyleContext.add_provider_for_screen(win.get_screen(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+        win.set_name('glass-control')
+        win.set_icon_name('glass-control')
+        win.set_decorated(False)
+        win.set_resizable(False)
+        visual = win.get_screen().get_rgba_visual()
+        if visual:
+            win.set_visual(visual)
+        win.set_app_paintable(True)
+        win.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        win.connect('button-press-event', self._on_press)
+        win.connect('key-press-event', self._on_key)
+        win.connect('delete-event', lambda *_: self.close() or True)
+        self.window = win
+
+        root = self.root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        root.get_style_context().add_class('panel')
+        root.set_size_request(WIDTH, -1)
+        win.add(root)
+
+        head = Gtk.Box(spacing=2)
+        title = Gtk.Label(label='Liquid Glass', xalign=0)
+        title.get_style_context().add_class('title')
+        head.pack_start(title, True, True, 0)
+        self.undo_button = self._flat('Undo', self.undo, 'undo', 'Back to how the glass was when this window opened')
+        head.pack_start(self.undo_button, False, False, 0)
+        close = self._flat(None, self.close, 'close', 'Close')
+        close.set_size_request(28, 28)
+        cross = Gtk.DrawingArea()
+        cross.connect('draw', self._draw_cross)
+        close.add(cross)
+        head.pack_start(close, False, False, 0)
+        root.pack_start(head, False, False, 0)
+
+        self.stack = Gtk.Stack(vhomogeneous=True, hhomogeneous=True)
+        self.shelf = Gtk.Box(homogeneous=True)
+        self.message = Gtk.Label(label=NO_ANSWER, wrap=True, justify=Gtk.Justification.CENTER, max_width_chars=36)
+        self.message.set_size_request(-1, 2 * MARBLE + 12 + 19)
+        self.stack.add_named(self.message, 'message')
+        self.stack.add_named(self.shelf, 'presets')
+        self.stack.set_margin_top(10)
+        self.stack.set_margin_bottom(10)
+        root.pack_start(self.stack, False, False, 0)
+
+        digits = Pango.AttrList()
+        digits.insert(Pango.attr_font_features_new('tnum=1'))
+        for row in SLIDERS:
+            if row is None:
+                gap = Gtk.Box()
+                gap.set_size_request(-1, 12)
+                root.pack_start(gap, False, False, 0)
+                continue
+            key, name, about = row
+            line = Gtk.Box()
+            label = Gtk.Label(label=name, xalign=0, tooltip_text=about)     # not on the slider: it would cover the next
+            label.set_size_request(96, -1)
+            label.get_style_context().add_class('name')
+            slider = Slider(self, key, name, about)
+            label.set_mnemonic_widget(slider)
+            number = Gtk.Label(xalign=1, attributes=digits)
+            number.set_size_request(26, -1)
+            number.get_style_context().add_class('number')
+            line.pack_start(label, False, False, 0)
+            line.pack_start(slider, True, True, 0)
+            line.pack_start(number, False, False, 0)
+            root.pack_start(line, False, False, 0)
+            self.sliders[key], self.numbers[key] = slider, number
+        root.show_all()
+        self.sliders['depth'].grab_focus()              # and not the cross, which a space bar would press
+        win.set_focus_visible(False)
+
+    def _flat(self, text, action, cls, about):
+        button = Gtk.Button(label=text) if text else Gtk.Button()
+        button.set_size_request(-1, 28)
+        button.set_valign(Gtk.Align.CENTER)
+        button.set_tooltip_text(about if text else None)
+        button.get_accessible().set_name(text or about)
+        context = button.get_style_context()
+        context.add_class('flat')
+        context.add_class(cls)
+        button.connect('clicked', lambda *_: action())
+
+        def ringed(*_):
+            (context.add_class if button.has_visible_focus() else context.remove_class)('ringed')
+        button.connect_after('focus-in-event', ringed)
+        button.connect_after('focus-out-event', lambda *_: context.remove_class('ringed'))
+        return button
+
+    def _draw_cross(self, area, cr):
+        x, y = area.get_allocated_width() / 2, area.get_allocated_height() / 2
+        cr.set_source_rgba(*INK[self.light], 0.92)
+        cr.set_line_width(1.6)
+        cr.set_line_cap(cairo.LINE_CAP_ROUND)
+        for side in (-1, 1):
+            cr.move_to(x - 4.5 * side, y - 4.5)
+            cr.line_to(x + 4.5 * side, y + 4.5)
+        cr.stroke()
+
+    def _appearance(self):
+        self.light = bool(self.theme) and 'Light' in self.theme.get_string('name')
+        context = self.root.get_style_context()
+        glass = self.window.get_screen().is_composited() and compositor_glass()
+        for name, on in (('light', self.light), ('solid', not glass)):
+            (context.add_class if on else context.remove_class)(name)
+        self._marble = None
+        self.window.queue_draw()
+
+    def marble(self):
+        if self._marble is None:
+            self._marble = marble_picture(self.look, self.light, self.window.get_scale_factor())
+        return self._marble
+
+    def _new_marble(self):
+        self._marble_id, self._marble = 0, None
+        for slider in self.sliders.values():
+            slider.queue_draw()
+        return False
+
+    # ---- is there somebody to talk to? ----
+    def wake(self):
+        state = self.link.get()
+        if not state:
+            self.fall_asleep()
+            return
+        self.awake = True
+        if state['presets'] != self.presets:
+            self.presets = state['presets']
+            self._shelve()
+        if self.opened is None:
+            saved = dict(state['saved'])
+            name = next((n for n, look in self.presets.items() if near(look, saved)), state['base'])
+            self.opened = (saved, name)
+        self._awake_looks()
+        self._show(state['look'], state['base'])
+
+    def _shelve(self):
+        for child in self.shelf.get_children():
+            child.destroy()
+        self.buttons = {name: Preset(self, name, look) for name, look in self.presets.items()}
+        for button in self.buttons.values():
+            self.shelf.pack_start(button, True, True, 0)
+        self.shelf.show_all()
+
+    def fall_asleep(self):
+        self.awake = False
+        self.unsaved = False
+        self._end_glide()
+        self._awake_looks()
+        if not self._knock_id:          # it may only have been busy
+            self._knock_id = GLib.timeout_add_seconds(KNOCK_S, self._knock)
+
+    def _knock(self):
+        if not self.awake:
+            self.wake()
+        if self.awake:
+            self._knock_id = 0
+        return not self.awake
+
+    def _awake_looks(self):
+        self._appearance()              # the glass behind this window comes and goes with it
+        self.message.set_text(NO_ANSWER if glass_enabled() else GLASS_OFF)
+        self.stack.set_visible_child_name('presets' if self.awake else 'message')
+        context = self.root.get_style_context()
+        (context.remove_class if self.awake else context.add_class)('asleep')
+        for slider in self.sliders.values():
+            slider.set_sensitive(self.awake)
+        self._refresh()
+
+    def _news(self, state):
+        """The glass was changed by somebody else, or Cinnamon has started again."""
+        if not self.awake or not state.get('by'):
+            self.wake()
+            return
+        if any(slider.grab is not None for slider in self.sliders.values()):
+            return                      # the hand on the slider has the last word
+        self.base = state.get('base', self.base)
+        if isinstance(state.get('look'), dict) and all(key in state['look'] for key in KEYS):
+            self.go(state['look'], send=False)
+
+    # ---- the look on the sliders ----
+    def _show(self, look, base=None):
+        self.look = {key: float(look[key]) for key in KEYS}
+        self.base = base or self.base
+        for key, slider in self.sliders.items():
+            slider.put(self.look[key])
+        self._refresh()
+
+    def _refresh(self):
+        for key, slider in self.sliders.items():
+            text = str(round(self.look[key] * 100)) if self.awake else ''
+            if text != self.numbers[key].get_text():
+                self.numbers[key].set_text(text)
+        if not self._marble_id:
+            self._marble_id = GLib.timeout_add(MARBLE_MS, self._new_marble)
+        goal = self.glide[1] if self.glide else self.look
+        for name, button in self.buttons.items():
+            on = near(self.presets[name], goal)
+            if on:
+                self.base = name
+            button.mark(on)
+        self.undo_button.set_sensitive(bool(self.awake and self.opened and not near(self.opened[0], goal)))
+
+    def slid(self, slider):
+        """A slider was moved by hand, key or wheel."""
+        value = round(slider.get_value(), 3)
+        self.look[slider.key] = value
+        if self.glide:
+            self.glide[0][slider.key] = self.glide[1][slider.key] = value
+        self.link.push({slider.key: value})
+        self._refresh()
+        self.unsaved = True
+        if self._save_id:
+            GLib.source_remove(self._save_id)
+            self._save_id = 0
+        if slider.grab is None:
+            self._save_id = GLib.timeout_add(SAVE_MS, self._save_later)
+
+    def _save_later(self):
+        self._save_id = 0
+        self.save()
+        return False
+
+    def save(self):
+        if self._save_id:
+            GLib.source_remove(self._save_id)
+            self._save_id = 0
+        if self.unsaved and self.awake:
+            self.unsaved = False
+            self.link.save()
+
+    def pick(self, name):
+        if not self.awake:
+            return
+        self.unsaved = False                # the preset is saved by Cinnamon, which glides at the same pace
+        self.base = name
+        self.link.preset(name)
+        self.go(self.presets[name], send=False)
+
+    def restore(self, key):
+        """Double click: this one slider back to the preset it started from."""
+        if self.awake:
+            self.unsaved = True
+            self.go({**self.look, key: self.presets.get(self.base, self.look)[key]}, send=True)
+
+    def undo(self):
+        if self.awake and self.opened:
+            look, self.base = self.opened
+            self.unsaved = True
+            self.link.push({'preset': self.base})
+            self.go(look, send=True)
+
+    # ---- glides ----
+    def go(self, look, send):
+        """Move the sliders to a look. send: the glass follows them; otherwise it is on its way already."""
+        self.glide = [dict(self.look), {key: float(look[key]) for key in KEYS}, 0.0, send]
+        if not self.animate() or not self.window.get_mapped():
+            self._glide_to(1.0)
+        elif not self._glide_tick:
+            self._glide_at = 0
+            self._glide_tick = self.window.add_tick_callback(self._on_glide)
+        self._refresh()
+
+    def _on_glide(self, _, clock):
+        now = clock.get_frame_time()
+        self.glide[2] += min(MAX_FRAME_S, (now - self._glide_at) / 1e6) if self._glide_at else 1 / 60
+        self._glide_at = now
+        self._glide_to(ease_out(self.glide[2] / GLIDE_S))
+        return bool(self._glide_tick)
+
+    def _glide_to(self, share):
+        start, goal, _, send = self.glide
+        look = goal if share >= 1 else {key: start[key] + (goal[key] - start[key]) * share for key in KEYS}
+        if send:
+            self.link.push({key: round(look[key], 4) for key in KEYS})
+        if share >= 1:
+            self._end_glide()
+        self._show(look)
+        if share >= 1:
+            self.save()
+
+    def _end_glide(self):
+        self.glide = None
+        if self._glide_tick:
+            self.window.remove_tick_callback(self._glide_tick)
+        self._glide_tick = 0
+
+    def hold(self, key):
+        """A hand on a slider takes it out of a glide; the others go on, here and in Cinnamon."""
+        if self.glide:
+            self.glide[0][key] = self.glide[1][key] = self.look[key]
+            self.link.push({key: self.look[key]})
+
+    def _frames_for_link(self, on):
+        if on and not self._link_tick:
+            self._link_tick = self.window.add_tick_callback(lambda *_: self.link.tick())
+        elif not on and self._link_tick:
+            self.window.remove_tick_callback(self._link_tick)
+            self._link_tick = 0
+
+    # ---- the window itself ----
+    def _on_press(self, win, event):
+        if event.button == 1 and event.type == Gdk.EventType.BUTTON_PRESS:
+            win.begin_move_drag(event.button, int(event.x_root), int(event.y_root), event.time)
+            return True
+        return False
+
+    def _on_key(self, _, event):
+        ctrl = event.state & Gdk.ModifierType.CONTROL_MASK
+        focus = self.window.get_focus()
+        if event.keyval == Gdk.KEY_Escape or (ctrl and event.keyval == Gdk.KEY_w):
+            self.close()
+        elif ctrl and event.keyval == Gdk.KEY_z:
+            if self.undo_button.get_sensitive():
+                self.undo()
+        elif event.keyval in (Gdk.KEY_BackSpace, Gdk.KEY_Delete) and isinstance(focus, Slider):
+            self.restore(focus.key)
+        else:
+            if isinstance(focus, Slider) and not event.is_modifier:
+                self.window.set_focus_visible(True)     # the arrows are in use: show what they move
+            return False
+        return True
+
+    def place(self):
+        display = Gdk.Display.get_default()
+        monitor = display.get_primary_monitor() or display.get_monitor(0)
+        area = monitor.get_workarea()
+        size = self.window.get_preferred_size()[1]
+        self.window.move(*best_place((area.x, area.y, area.width, area.height), (size.width, size.height),
+                                     widgets_on(self.link.bus) if self.awake else []))
+
+    def close(self):
+        """Nothing is lost by closing: a glide jumps to its end and the last change is saved."""
+        if self.glide:
+            self._glide_to(1.0)
+        self.save()
+        self.window.hide()
+        if self.awake:
+            self.link.get()             # its answer says that everything before it has arrived
+        self.quit_app()
+
+
+class App(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID)
+        self.panel = None
+
+    def do_activate(self):
+        if not self.panel:
+            try:
+                bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+            except GLib.Error:
+                bus = None
+            self.panel = Panel(bus, self.quit)
+            if bus:
+                Gio.bus_watch_name_on_connection(bus, Link.DEST, Gio.BusNameWatcherFlags.NONE, None,
+                                                 lambda *_: self.panel.fall_asleep())
+            self.panel.window.set_application(self)
+            self.panel.place()          # before it is mapped, so it never shows up elsewhere and jumps
+        # Opened again while it lies under another window: with the time of its own last click it would only
+        # ask for attention. The X server knows what time it is now.
+        window = self.panel.window.get_window()
+        if GdkX11 and isinstance(window, GdkX11.X11Window):
+            self.panel.window.present_with_time(GdkX11.x11_get_server_time(window))
+        else:
+            self.panel.window.present()
+
+
+if __name__ == '__main__':
+    GLib.set_prgname(PROGRAM)
+    Gdk.set_program_class(WM_CLASS)
+    sys.exit(App().run(sys.argv))

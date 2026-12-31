@@ -1,33 +1,42 @@
-// liquid-glass patch: changed by the liquid-glass-project, see ../NOTICE
-// GLSL port of winaviation-tweaks/liquidass LiquidAssBackboardd/Tweak.mm kShaderSrc.
-// The sampling and blur pass are adapted for Blur my Shell's Clutter pipeline.
+// liquid-glass patch: rewritten by the liquid-glass-project, see ../NOTICE
+// The clear glass. The effect frame, the sway and the shape started as Blur Cinnamon's refraction.glsl (a
+// port of winaviation-tweaks/liquidass); the lens, the light and the colours are this project's own.
+//
+// One drop of clear glass per surface, thick in the middle and round at the rim, lit from the top left:
+//   body    the whole surface is one shallow lens, so what is behind it looks a little larger
+//   bezel   the last pixels bend so hard that the picture folds over, and its colours part
+//   rim     a thin dark line where the glass is seen edge-on, a bright one just inside it
+//   light   what enters at the top left is gathered at the far side, brighter when the scene is bright
+//   touch   the glass swells under the pointer, and the lamp leans towards it
+#ifdef GL_ES
+precision highp float;
+#endif
 uniform sampler2D tex;
-uniform float width;
+uniform float width;           // the texture, which is 3 px larger than the actor
 uniform float height;
-uniform float strength;
-uniform float blur_radius;
-uniform float edge_size;
-uniform float falloff;
 uniform float corner_radius;
-uniform float rim_width;
-uniform float rgb_fringing;
-uniform float gloss;
-uniform float tint;
-uniform float tint_r;
-uniform float tint_g;
-uniform float tint_b;
-uniform float tint_a;
-uniform float backdrop_zoom;
-uniform float shadow;
-uniform int texture_repeat;
-uniform int blur_direction;
-uniform int private_pass;
-uniform float clip_x0;
+uniform float clip_x0;         // the glass in texture pixels; a negative size: the whole actor
 uniform float clip_y0;
 uniform float clip_width;
 uniform float clip_height;
 uniform float opacity_factor;
-// Liquid Glass project: sway. All zero at rest, where the output is exactly the unswayed glass.
+// The look, 0..1 each, one for every surface (refraction.js set_look, live.js)
+uniform float lg_depth;
+uniform float lg_refraction;
+uniform float lg_clarity;
+uniform float lg_dispersion;
+uniform float lg_light;
+uniform float lg_reflection;
+uniform float lg_iridescence;
+uniform float lg_tint;
+uniform float lg_touch;        // how much the glass answers the pointer
+uniform float lg_scale;        // interface scale
+// The pointer over this glass (touch.js), springs on the CPU. All zero when it is elsewhere.
+uniform float touch_x;     // px inside the glass
+uniform float touch_y;
+uniform float touch_on;    // 0 away .. 1 here
+uniform float touch_press; // 0 .. 1 held down
+// Sway. All zero at rest.
 uniform float sway_bx;     // cloth bend, px (a spring on the CPU)
 uniform float sway_by;
 uniform float sway_lx;     // the free edge lags: bend velocity * 45 ms, px
@@ -42,194 +51,98 @@ uniform float sway_w1x;    // ripple 1, so a second click does not cut the first
 uniform float sway_w1y;
 uniform float sway_w1t;
 uniform float sway_w1a;
-// Liquid Glass project: which side the text is on. +1 light text (dark mode), -1 dark text, 0 off.
+// Which side the text is on. +1 light text (dark mode), -1 dark text, 0 off.
 uniform float legible;
 
 const float PI = 3.14159265;
-const float REFRACTIVE_INDEX = 1.52;
-const float DISPERSION_SCALE = 20.0;
-
-const float kDispersionRedIndex = 0.98;
-const float kDispersionGreenIndex = 1.00;
-const float kDispersionBlueIndex = 1.02;
-
-float surfaceConvexSquircle(float x) {
-    return pow(1.0 - pow(1.0 - x, 4.0), 0.25);
-}
-
-vec2 refractRay(vec2 normal, float eta) {
-    float cosI = -normal.y;
-    float k = 1.0 - eta * eta * (1.0 - cosI * cosI);
-    if (k < 0.0)
-        return vec2(0.0);
-
-    float kSqrt = sqrt(k);
-    return vec2(
-        -(eta * cosI + kSqrt) * normal.x,
-        eta - (eta * cosI + kSqrt) * normal.y
-    );
-}
-
-float rawRefraction(float bezelRatio, float glassThickness, float bezelWidth, float eta) {
-    float x = clamp(bezelRatio, 0.05, 0.95);
-    float y = surfaceConvexSquircle(x);
-    float y2 = surfaceConvexSquircle(x + 0.001);
-    float deriv = (y2 - y) / 0.001;
-    float mag = sqrt(deriv * deriv + 1.0);
-    vec2 n = vec2(-deriv / mag, -1.0 / mag);
-    vec2 r = refractRay(n, eta);
-    if (length(r) < 0.0001 || abs(r.y) < 0.0001)
-        return 0.0;
-
-    float remaining = y * bezelWidth + glassThickness;
-    return r.x * (remaining / r.y);
-}
-
-float displacementAtRatio(float bezelRatio, float glassThickness, float bezelWidth, float eta) {
-    float peak = rawRefraction(0.05, glassThickness, bezelWidth, eta);
-    if (abs(peak) < 0.0001)
-        return 0.0;
-
-    float raw = rawRefraction(bezelRatio, glassThickness, bezelWidth, eta);
-    float norm = clamp(raw / peak, -1.0, 1.0);
-    float profileFalloff = 1.0 - smoothstep(0.0, 1.0, bezelRatio);
-    return norm * profileFalloff;
-}
-
-float fresnelAtRatio(float bezelRatio, float refractiveIndex) {
-    float x = clamp(bezelRatio, 0.02, 0.98);
-    float y0 = surfaceConvexSquircle(max(0.001, x - 0.001));
-    float y1 = surfaceConvexSquircle(min(0.999, x + 0.001));
-    float slope = (y1 - y0) / 0.002;
-    float cosTheta = inversesqrt(1.0 + slope * slope);
-    float f0Base = (refractiveIndex - 1.0) / (refractiveIndex + 1.0);
-    float f0 = f0Base * f0Base;
-    float grazing = pow(1.0 - clamp(cosTheta, 0.0, 1.0), 5.0);
-    float fresnel = f0 + (1.0 - f0) * grazing;
-    return fresnel * (1.0 - smoothstep(0.0, 1.0, bezelRatio));
-}
-
-float dispersionOffsetScale(float channelIndex, float strengthValue) {
-    return 1.0 - (channelIndex - 1.0) * strengthValue;
-}
+const vec2 LIGHT = vec2(-0.6, -0.8);       // towards the lamp: top left
 
 float luminance(vec3 color) {
     return dot(color, vec3(0.2126, 0.7152, 0.0722));
 }
 
-vec2 clampUV(vec2 uv) {
-    vec2 px = vec2(1.5 / width, 1.5 / height);
-    return clamp(uv, px, vec2(1.0) - px);
+float bell(float x, float middle, float half_width) {
+    float t = (x - middle) / half_width;
+    return exp(-t * t);
 }
 
-vec2 resolveUV(vec2 uv) {
-    if (texture_repeat == 1) {
-        vec2 mirrored = abs(fract(uv * 0.5) * 2.0 - 1.0);
-        return clampUV(mirrored);
+// ---- what is behind the glass ---------------------------------------------------------------------
+
+// p in texture pixels. Mirrored at the border, so a lens near the screen edge never runs dry.
+vec3 behind(vec2 p) {
+    vec2 low = vec2(3.0), high = vec2(width, height) - 4.0;
+    p = low + abs(p - low);
+    p = high - abs(high - p);
+    // The wallpaper lies under everything, so the colour is complete as it is. Its alpha is not: shader
+    // effects store too little of it where a shadow or a fading window lies on top.
+    vec4 c = texture2D(tex, clamp(p, low, high) / vec2(width, height));
+    return c.a > 0.01 ? c.rgb : vec3(0.5);
+}
+
+// The backdrop through the glass, softened by `soft` px. `split` parts the colours along the bend.
+// Two rings of six: a chain of blur passes would cost three more textures per surface and frame.
+vec3 through(vec2 p, vec2 split, float soft) {
+    bool parted = dot(split, split) > 0.04;
+    if (soft < 0.35) {
+        vec3 c = behind(p);
+        if (parted) {
+            c.r = behind(p - split).r;
+            c.b = behind(p + split).b;
+        }
+        return c;
     }
-
-    return clampUV(uv);
+    vec3 sum = vec3(0.0);
+    float total = 0.0;
+    for (int i = 0; i < 13; i++) {
+        float k = float(i);
+        float ring = i == 0 ? 0.0 : i < 7 ? 0.5 : 1.0;
+        float a = k * (PI / 3.0) + (i < 7 ? 0.0 : PI / 6.0);
+        float w = i == 0 ? 1.3 : i < 7 ? 1.0 : 0.62;
+        vec2 at = p + vec2(cos(a), sin(a)) * ring * soft * 1.5;
+        vec3 c = behind(at);
+        if (parted) {
+            c.r = behind(at - split).r;
+            c.b = behind(at + split).b;
+        }
+        sum += c * w;
+        total += w;
+    }
+    return sum / total;
 }
 
-vec4 sampleBackdrop(vec2 uv) {
-    return texture2D(tex, resolveUV(uv));
-}
+// ---- shape ----------------------------------------------------------------------------------------
 
-// The glass is blurred by its chained Dual Kawase effect (refraction.js sets blur_radius to 0)
-vec4 sampleGlassBackdrop(vec2 uv) {
-    return sampleBackdrop(uv);
-}
-
-vec4 tintFallbackSample() {
-    return vec4(vec3(tint_r, tint_g, tint_b), 1.0);
-}
-
-vec4 sampleOrTintFallback(vec2 uv) {
-    vec4 sample = sampleGlassBackdrop(uv);
-    return sample.a < 0.01 ? tintFallbackSample() : sample;
-}
-
-float roundedBoxDistance(vec2 p, vec2 halfSize, float radius) {
-    radius = min(radius, min(halfSize.x, halfSize.y));
-    vec2 q = abs(p) - halfSize + vec2(radius);
+// Distance to the outline (negative inside), exactly the rounded rectangle the corner effect cuts out
+float outline(vec2 c, vec2 halfSize, float radius) {
+    vec2 q = abs(c) - halfSize + radius;
     return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
 }
 
-float squircleCornerDistance(vec2 p, vec2 halfSize, float radius) {
-    const float continuousCornerExtent = 1.528;
-
-    vec2 extent = min(vec2(radius * continuousCornerExtent), halfSize);
-    vec2 core = max(halfSize - extent, vec2(0.0));
-    vec2 q = abs(p) - core;
-    if (q.x <= 0.0 && q.y <= 0.0)
-        return -min(halfSize.x - abs(p.x), halfSize.y - abs(p.y));
-
-    vec2 corner = max(q, vec2(0.0));
-    vec2 normalized = corner / max(extent, vec2(0.001));
-    float superLength = pow(pow(normalized.x, 4.0) + pow(normalized.y, 4.0), 0.25);
-
-    return (superLength - 1.0) * min(extent.x, extent.y);
+// How far into the bezel: x 0 where it begins, 1 at the outline; yz the way out. Measured along rays from
+// a point well inside each corner, so the bands in between turn from the outline into a wider curve. The
+// plain distance to a rounded rectangle would come to a point at the centre of every corner.
+vec3 bezelAt(vec2 c, vec2 halfSize, float radius, float bezel) {
+    vec2 core = max(halfSize - bezel, vec2(0.0));
+    float soft = min(bezel * 0.95, min(core.x, core.y));    // radius of the inner curve
+    vec2 r = max(abs(c) - core + soft, 0.0);
+    float away = length(r);
+    if (away <= soft)
+        return vec3(0.0, 0.0, 0.0);
+    vec2 ray = r / away;
+    float k = bezel + soft, small = min(radius, k);
+    // where the ray leaves the glass: through a straight side, or through the round corner
+    float edge = min(k / max(ray.x, 1e-4), k / max(ray.y, 1e-4));
+    vec2 hit = ray * edge;
+    if (min(hit.x, hit.y) > k - small) {
+        vec2 centre = vec2(k - small);
+        float along = dot(centre, ray);
+        edge = along + sqrt(max(along * along - dot(centre, centre) + small * small, 0.0));
+    }
+    vec2 side = vec2(c.x < 0.0 ? -1.0 : 1.0, c.y < 0.0 ? -1.0 : 1.0);
+    return vec3(clamp((away - soft) / max(edge - soft, 0.001), 0.0, 1.0), ray * side);
 }
 
-struct EdgeInfo {
-    float distance;
-    float alpha;
-    vec2 dir;
-};
-
-EdgeInfo estimateAnalyticEdge(vec2 px, vec2 halfSize, float radius, float shortest, bool withDir) {
-    vec2 p = px - halfSize;
-    float signedDistance;
-    vec2 core;
-
-    if (radius >= shortest * 0.49 || radius < 0.5) {
-        core = max(halfSize - vec2(radius), vec2(0.0));
-        signedDistance = roundedBoxDistance(p, halfSize, radius);
-    } else {
-        const float continuousCornerExtent = 1.528;
-        vec2 extent = min(vec2(radius * continuousCornerExtent), halfSize);
-        core = max(halfSize - extent, vec2(0.0));
-        signedDistance = squircleCornerDistance(p, halfSize, radius);
-    }
-
-    EdgeInfo info;
-    info.distance = max(0.0, -signedDistance);
-    info.alpha = clamp(1.0 - max(0.0, signedDistance), 0.0, 1.0);
-    info.dir = vec2(0.0);
-    if (!withDir)
-        return info;
-
-    vec2 cornerDelta = max(abs(p) - core, vec2(0.0));
-    vec2 normalDelta;
-
-    if (radius < shortest * 0.49 && radius >= 0.5 &&
-        cornerDelta.x > 0.0 && cornerDelta.y > 0.0) {
-        normalDelta = sign(p) * pow(cornerDelta, vec2(3.0));
-    } else {
-        vec2 nearestCore = clamp(p, -core, core);
-        normalDelta = p - nearestCore;
-    }
-
-    float normalLength = length(normalDelta);
-
-    if (normalLength > 0.001) {
-        info.dir = normalDelta / normalLength;
-    } else {
-        vec2 lensPx = px;
-        float dL = lensPx.x;
-        float dR = halfSize.x * 2.0 - lensPx.x;
-        float dT = lensPx.y;
-        float dB = halfSize.y * 2.0 - lensPx.y;
-        float dm = min(min(dL, dR), min(dT, dB));
-
-        info.dir = vec2(
-            (dL < dR && dL == dm) ? -1.0 : (dR <= dL && dR == dm) ? 1.0 : 0.0,
-            (dT < dB && dT == dm) ? -1.0 : (dB <= dT && dB == dm) ? 1.0 : 0.0
-        );
-    }
-
-    return info;
-}
+// ---- sway -----------------------------------------------------------------------------------------
 
 // A ring travelling out from the impulse point: 620 px/s, 120 px long, gone within 0.9 s
 vec2 swayRipple(vec2 p, vec2 centre, float age, float amplitude) {
@@ -261,85 +174,16 @@ vec2 swayOffset(vec2 p, vec2 size) {
         + swayRipple(p, vec2(sway_w1x, sway_w1y), sway_w1t, sway_w1a);
 }
 
-// The moving glint: displacement alone is invisible over a flat backdrop
-vec3 swayLight(vec3 rgb, vec2 off) {
-    float lit = dot(off, vec2(-0.6, -0.8)) / 14.0;
-    return clamp(rgb + 0.30 * max(lit, 0.0) - 0.12 * max(-lit, 0.0), 0.0, 1.0);
-}
-
-vec2 backdropSampleUV(vec2 sampleUV, vec2 displacementPx) {
-    vec2 displaced = sampleUV + displacementPx / vec2(width, height);
-    float zoom = max(backdrop_zoom, 0.01);
-
-    vec2 centre = vec2(0.5);
-    if (clip_width >= 0.0 && clip_height >= 0.0) {
-        centre = (
-            vec2(clip_x0, clip_y0) +
-            0.5 * vec2(clip_width, clip_height)
-        ) / vec2(width, height);
-    }
-    
-    displaced = centre + (displaced - centre) / zoom;
-    return displaced;
-}
-
-vec4 sampleDispersed(vec2 sampleUV, vec2 dispPx, float dispersion) {
-    float greenScale = dispersionOffsetScale(kDispersionGreenIndex, dispersion);
-    vec2 greenUV = resolveUV(backdropSampleUV(sampleUV, dispPx * greenScale));
-    vec4 greenSample = sampleGlassBackdrop(greenUV);
-
-    vec4 fallback = vec4(0.0);
-    bool loadedFallback = false;
-    if (greenSample.a < 0.01) {
-        vec2 fallbackUV = resolveUV(backdropSampleUV(sampleUV, vec2(0.0)));
-
-        fallback = sampleOrTintFallback(fallbackUV);
-        loadedFallback = true;
-        greenSample = fallback;
-    }
-
-    if (greenSample.a < 0.01)
-        return tintFallbackSample();
-
-    vec4 bg = greenSample;
-    if (dispersion > 0.001 && dot(dispPx, dispPx) > 0.0001) {
-        float redScale = dispersionOffsetScale(kDispersionRedIndex, dispersion);
-        float blueScale = dispersionOffsetScale(kDispersionBlueIndex, dispersion);
-
-        vec2 redUV = resolveUV(backdropSampleUV(sampleUV, dispPx * redScale));
-        vec2 blueUV = resolveUV(backdropSampleUV(sampleUV, dispPx * blueScale));
-        vec4 redSample = sampleGlassBackdrop(redUV);
-        vec4 blueSample = sampleGlassBackdrop(blueUV);
-
-        if (redSample.a < 0.01 || blueSample.a < 0.01) {
-            if (!loadedFallback) {
-                vec2 fallbackUV = resolveUV(backdropSampleUV(sampleUV, vec2(0.0)));
-                fallback = sampleOrTintFallback(fallbackUV);
-            }
-
-            if (redSample.a < 0.01)
-                redSample = fallback.a < 0.01 ? tintFallbackSample() : fallback;
-
-            if (blueSample.a < 0.01)
-                blueSample = fallback.a < 0.01 ? tintFallbackSample() : fallback;
-        }
-
-        bg.r = redSample.r;
-        bg.g = greenSample.g;
-        bg.b = blueSample.b;
-        bg.a = greenSample.a;
-    }
-    return bg;
-}
+// ---- colour ---------------------------------------------------------------------------------------
 
 // Keeps the glass on the readable side of the text, whatever is behind it: a soft knee on its
-// luminance (dark mode: from 0.20 towards at most 0.40; light mode: the mirror image). Below the
+// luminance (dark mode: from 0.20 towards at most 0.39; light mode: the mirror image). Below the
 // knee nothing changes. One recipe for every surface, so they all still match.
 vec3 keepLegible(vec3 rgb) {
     if (legible == 0.0)
         return rgb;
     vec3 c = legible > 0.0 ? rgb : 1.0 - rgb;
-    float cap = legible > 0.0 ? 0.40 : 0.36;
+    float cap = legible > 0.0 ? 0.39 : 0.36;
     float knee = 0.20;
     float l = luminance(c);
     if (l > knee)
@@ -347,124 +191,159 @@ vec3 keepLegible(vec3 rgb) {
     return legible > 0.0 ? c : 1.0 - c;
 }
 
-vec4 applyTintAndShadow(vec4 sample, vec2 localUV, float alpha) {
-    vec3 tintColor = vec3(tint_r, tint_g, tint_b);
-    vec3 outRGB = keepLegible(mix(sample.rgb, tintColor, tint * tint_a));
+// How much of a lamp a piece of the rim sees. The lamp stands just outside one corner, so its light lies
+// along both sides of that corner and is gone further on: a glint, not a frame.
+float seen(vec2 c, vec2 halfSize, float round_, vec2 lamp, float width_) {
+    // the way out turns slowly here, around a point well inside, or the light would come to a point
+    vec2 side = vec2(c.x < 0.0 ? -1.0 : 1.0, c.y < 0.0 ? -1.0 : 1.0);
+    vec2 r = max(abs(c) - halfSize + round_, 0.0) + 1e-3;
+    vec2 v = lamp - c;
+    float far = length(v);
+    float facing = max(dot(r / length(r) * side, v / max(far, 1.0)), 0.0);
+    return facing * facing * facing / (1.0 + pow(far / width_, 2.0) * 0.12);
+}
 
-    outRGB *= 1.0 - smoothstep(0.25, 1.0, localUV.y) * shadow * 0.20;
+// A caustic: light that the glass has gathered. It ends in a sharp bright edge and fades away inwards.
+float gathered(float u, float at, float tail) {
+    return exp(-max(at - u, 0.0) / tail) * (1.0 - smoothstep(at, at + 0.05, u));
+}
 
-    return vec4(clamp(outRGB, 0.0, 1.0) * alpha, alpha);
+// What the thick rim shows of the lamps, for one colour. near: at the lamp; far: on the other side, where
+// its light comes out again; bent: slow unevenness. The bands run along the rim, drift outwards and thin
+// out where the lamp is seen less, so they end as strokes of light and never close into a frame.
+// Light in x, shade in y.
+vec2 studio(float u, float near, float far, float bent) {
+    float n = smoothstep(0.0, 0.85, near), f = smoothstep(0.0, 0.85, far);
+    float slack = 0.030 * bent;
+    float light = n * bell(u, mix(0.93, 0.79, n) + slack, 0.030 + 0.045 * n)
+        + 0.36 * n * bell(u, mix(0.72, 0.52, n) + 1.6 * slack, 0.04 + 0.07 * n)
+        + 1.05 * f * gathered(u, mix(0.80, 0.60, f) + 1.4 * slack, 0.04 + 0.12 * f)
+        + 0.80 * f * bell(u, mix(0.95, 0.87, f) + 0.7 * slack, 0.022 + 0.025 * f);
+    float shade = 0.9 * n * bell(u, mix(0.82, 0.655, n) + 1.3 * slack, 0.035 + 0.030 * n)
+        + f * bell(u, mix(0.88, 0.735, f) + slack, 0.035 + 0.035 * f)
+        + 0.5 * f * bell(u, 0.965, 0.025);
+    return vec2(light, shade);
 }
 
 void blurcinnamon_main() {
-    vec2 actorSize = vec2(width, height);
-    vec2 actorUV = cogl_tex_coord_in[0].xy;
-
-    if (private_pass == 1) {
-        cogl_color_out = sampleGlassBackdrop(actorUV);
-        return;
-    }
-
-    vec2 actorPx = actorUV * actorSize;
+    vec2 at = cogl_tex_coord_in[0].xy * vec2(width, height);
     vec4 bounds = clip_width < 0.0 || clip_height < 0.0
-        ? vec4(0.0, 0.0, width, height)
-        : vec4(clip_x0, clip_y0, clip_x0 + clip_width, clip_y0 + clip_height);
+        ? vec4(2.0, 2.0, width - 3.0, height - 3.0)
+        : vec4(clip_x0, clip_y0, clip_width, clip_height);
+    vec2 size = max(bounds.zw, vec2(1.0));
+    vec2 halfSize = size * 0.5;
+    vec2 p = at - bounds.xy;
+    vec2 c = p - halfSize;
+    float shortest = min(size.x, size.y);
+    float radius = clamp(corner_radius, 0.0, shortest * 0.5);
 
-    vec2 glassSize = max(bounds.zw - bounds.xy, vec2(1.0));
-    vec2 glassPx = actorPx - bounds.xy;
-    vec2 halfSize = glassSize * 0.5;
-    vec2 localUV = glassPx / glassSize;
-
-    float W = glassSize.x;
-    float H = glassSize.y;
-    float shortestSide = min(W, H);
-    float R = clamp(corner_radius, 0.0, shortestSide * 0.5);
-    float bezel = max(1.0, min(edge_size, shortestSide * 0.5));
-    float glassThickness = max(0.5, edge_size * 0.55 * falloff);
-    float eta = 1.0 / REFRACTIVE_INDEX;
-
-    bool nearlySquare = abs(W - H) < max(4.0, shortestSide * 0.035);
-    bool useCircularSurface = nearlySquare && R >= shortestSide * 0.34;
-
-    EdgeInfo edge = estimateAnalyticEdge(glassPx, halfSize, R, shortestSide, false);
-    if (edge.alpha <= 0.0) {
+    float d = outline(c, halfSize, radius);
+    float alpha = clamp(1.0 - d, 0.0, 1.0);
+    if (alpha <= 0.0) {
         cogl_color_out = vec4(0.0);
         return;
     }
+    float inside = max(0.0, -d);
 
-    float distFromSide = edge.distance;
-    float edgeOpacity = edge.alpha;
-    float edgeBand = 1.0;
-    float refractionBand = bezel;
-    vec2 dir = vec2(0.0);
+    float bezel = min(mix(14.0, 32.0, lg_depth) * lg_scale, shortest * 0.36);
+    vec3 b = bezelAt(c, halfSize, radius, bezel);
+    float u = b.x;
+    vec2 dir = b.yz;
+    float lit = dot(dir, LIGHT);
 
-    if (useCircularSurface) {
-        float circleRadius = shortestSide * 0.5;
-        vec2 circleCenter = glassSize * 0.5;
-        vec2 fromCenter = glassPx - circleCenter;
-        float circleDistance = length(fromCenter);
+    // body: larger towards the middle, by no more than a few px on a long bar
+    vec2 q = c / halfSize;
+    float dome = (1.0 - q.x * q.x) * (1.0 - q.y * q.y);
+    vec2 reach = min(halfSize, vec2(shortest));
+    vec2 body = -(c / (1.0 + abs(c) / reach)) * dome * 0.42 * lg_depth * lg_refraction;
+    // bezel: steeper and steeper, the picture folds over before the outline
+    float bend = bezel * (0.55 + 1.75 * lg_depth) * lg_refraction * u * u * (0.35 + 0.65 * u);
+    vec2 sway = swayOffset(p, size);
+    vec2 look = at + body - dir * bend * (1.0 + 0.30 * touch_press * lg_touch) - sway;
+    vec2 split = -dir * bend * 0.30 * lg_dispersion;
+    // under the pointer the glass swells into a drop: larger in its middle, folded and coloured at its foot
+    float held = touch_on * lg_touch, swell = 0.0;
+    vec2 lean = vec2(0.0);
+    if (held > 0.001) {
+        vec2 touch = vec2(touch_x, touch_y), from = p - touch;
+        float wide = min(74.0 * lg_scale, shortest * 0.62) * (1.0 - 0.16 * touch_press);
+        swell = held * exp(-dot(from, from) / (wide * wide));
+        vec2 pull = from * swell * (0.62 + 0.34 * touch_press) * (0.30 + 0.70 * lg_refraction) * (1.0 - u);
+        look -= pull;
+        split -= pull * 0.34 * lg_dispersion;
+        lean = clamp((touch - halfSize) / halfSize, -1.0, 1.0) * held;
+    }
+    float soft = 11.0 * lg_scale * pow(1.0 - lg_clarity, 1.5) * (1.0 - 0.55 * u);
 
-        if (circleDistance > circleRadius + 1.0) {
-            cogl_color_out = vec4(0.0);
-            return;
-        }
+    vec3 rgb = through(look, split, soft);
 
-        distFromSide = max(0.0, circleRadius - circleDistance);
-        dir = circleDistance > 0.001 ? normalize(fromCenter) : vec2(0.0, -1.0);
-        edgeOpacity = clamp(1.0 - max(0.0, circleDistance - circleRadius), 0.0, 1.0);
+    // light gathered from the bright side of the scene, so it changes with what moves behind the glass
+    vec3 lamp = behind(at + LIGHT * shortest * 0.45) * 0.5 + behind(at - dir * bezel * 1.6) * 0.5;
+    float scene = luminance(lamp);
+    float power = (0.70 + 0.35 * smoothstep(0.0, 0.62, scene)) * (legible < 0.0 ? 0.60 : 1.0);
+    vec3 warm = mix(vec3(1.0), lamp / max(scene, 0.04), 0.45 * smoothstep(0.02, 0.2, scene));
 
-        float rimRadius = max(1.0, bezel * 0.35);
-        refractionBand = rimRadius;
-        edgeBand = clamp(1.0 - (distFromSide / rimRadius), 0.0, 1.0);
-    } else {
-        float rimRadius = max(1.0, bezel * 0.35 * max(1.0, rim_width));
-        refractionBand = rimRadius;
-        edgeBand = clamp(1.0 - (distFromSide / rimRadius), 0.0, 1.0);
+    // a pool of light in the body, opposite the lamp; under the legible cap like the backdrop itself
+    vec2 pool = (q - vec2(0.60, 0.62)) * vec2(1.5, 1.7);
+    rgb += warm * lg_light * power * 0.13 * exp(-dot(pool, pool) * 1.6);
+    vec2 sheen = (q - vec2(-0.55, -0.80)) * vec2(0.9, 1.9);
+    rgb += lg_reflection * power * 0.07 * exp(-dot(sheen, sheen) * 1.8);
+    rgb += warm * power * swell * swell * (0.045 + 0.05 * touch_press);
+
+    float veil = legible < 0.0 ? pow(lg_tint, 0.45) : 0.467 * lg_tint;
+    rgb = keepLegible(mix(rgb, vec3(1.0), veil));
+
+    // the lamp and its way out on the far side
+    // it stands off the top left corner and leans after the pointer, so the light glides along the rim
+    vec2 stand = normalize(vec2(0.72) - 0.60 * lean);
+    vec2 corner = 1.4142 * stand * (halfSize + vec2(0.42, 0.55) * shortest);
+    float spread = shortest * 0.55;
+    float round_ = min(shortest * 0.5, 2.6 * bezel);
+    float near = seen(c, halfSize, round_, -corner, spread);
+    float far = seen(c, halfSize, round_, corner, spread);
+    if (u > 0.0) {
+        vec2 wave = (p + size * 1.7) / lg_scale;
+        float bent = 0.5 * sin(wave.x * 0.037 + wave.y * 0.021) + 0.5 * sin(wave.y * 0.043 - wave.x * 0.017 + 2.1);
+        // red and blue leave the glass at other places: orange on one side of the light, blue on the other
+        float part = 0.045 * lg_dispersion;
+        vec2 red = studio(u + part, near, far, bent), green = studio(u, near, far, bent),
+            blue = studio(u - part, near, far, bent);
+        float thick = smoothstep(4.0, 11.0, bezel / lg_scale);
+        rgb *= 1.0 - vec3(red.y, green.y, blue.y) * lg_reflection * (legible < 0.0 ? 0.35 : 0.60) * thick;
+        vec3 light = vec3(red.x, green.x, blue.x);
+        rgb += light * warm * power * mix(lg_reflection, lg_light * 1.45, step(near, far)) * thick;
+
+        // thick glass is a little darker towards its edge, except where the lamp shines into it
+        rgb *= 1.0 - 0.34 * lg_depth * u * u * (1.0 - min(near + far, 1.0)) * (legible < 0.0 ? 0.5 : 1.0);
+
+        // A soap film where the glass is steep and lit: each colour of light has its own wavelength, so they
+        // cancel out at different thicknesses. Blue, a little yellow, magenta, and pale rather than loud.
+        float film = 0.35 + u * 1.45 + bent * 0.30 + (near - far) * 0.35;
+        vec3 hue = 0.5 + 0.5 * cos(2.0 * PI * film * vec3(0.84, 1.0, 1.24) + vec3(2.2, 2.6, 0.4));
+        hue = mix(vec3(luminance(hue)), hue, 0.78);
+        float shine = lg_iridescence * u * (0.05 + 0.62 * (near + far)) * power;
+        rgb = rgb * (1.0 - 0.35 * shine) + (hue - 0.22) * shine * (legible < 0.0 ? 0.55 : 0.85);
     }
 
-    vec2 sway = swayOffset(glassPx, glassSize);
+    // the rim itself, in real pixels: edge-on glass is dark, with a bright line just inside
+    float px = lg_scale;
+    float edge = 1.0 - smoothstep(0.35 * px, 1.35 * px, inside);
+    float line = bell(inside, 1.70 * px, 0.70 * px);
+    rgb *= 1.0 - edge * (0.25 + 0.45 * lg_reflection) * (1.0 - 0.6 * near);
+    rgb += warm * line * (0.17 + 0.20 * abs(lit) + 0.95 * near + 0.75 * far)
+        * (0.20 + 0.80 * lg_reflection) * power;
 
-    if (!useCircularSurface && R < shortestSide * 0.45 && distFromSide >= refractionBand) {
-        vec2 flatUV = backdropSampleUV(actorUV, -sway);
-        vec4 flatSample = sampleOrTintFallback(resolveUV(flatUV));
-        float finalOpacity = edgeOpacity * opacity_factor;
+    // the moving glint: displacement alone is invisible over a flat backdrop
+    float glint = dot(sway, LIGHT) / 14.0;
+    rgb += 0.30 * max(glint, 0.0) - 0.12 * max(-glint, 0.0);
 
-        vec4 flatColor = applyTintAndShadow(flatSample, localUV, finalOpacity);
-        if (sway != vec2(0.0))
-            flatColor.rgb = swayLight(flatColor.rgb / max(finalOpacity, 0.0001), sway) * finalOpacity;
-        cogl_color_out = flatColor;
-        return;
-    }
+    // The light may be as bright as it likes along the rim. Where text begins it bows to it.
+    float room = min(15.0 * lg_scale, shortest * 0.22);
+    rgb = clamp(rgb, 0.0, 1.0);
+    rgb = mix(rgb, keepLegible(rgb), smoothstep(room * 0.62, room, inside));
 
-    // Only the refracting band needs the edge direction, so the flat interior above skips that work
-    if (!useCircularSurface)
-        dir = estimateAnalyticEdge(glassPx, halfSize, R, shortestSide, true).dir;
-
-    float bezelRatio = clamp(distFromSide / refractionBand, 0.0, 1.0);
-    float normDisp = distFromSide < refractionBand
-        ? displacementAtRatio(bezelRatio, glassThickness, refractionBand, eta)
-        : 0.0;
-    float dispStrength = useCircularSurface ? edgeOpacity : edgeBand;
-    vec2 dispPx = -dir * normDisp * refractionBand * strength * dispStrength - sway;
-
-    float dispersion = clamp(rgb_fringing * DISPERSION_SCALE, 0.0, 20.0);
-    vec4 bgColor = sampleDispersed(actorUV, dispPx, dispersion);
-    if (bgColor.a < 0.01) {
-        cogl_color_out = vec4(0.0);
-        return;
-    }
-
-    vec3 outRGB = keepLegible(mix(bgColor.rgb, vec3(tint_r, tint_g, tint_b), tint * tint_a));
-    float fresnel = fresnelAtRatio(bezelRatio, REFRACTIVE_INDEX) * edgeOpacity;
-    float bgLuminance = luminance(outRGB);
-    float glare = clamp(fresnel * 0.70 * mix(0.40, 1.0, bgLuminance), 0.0, 0.18)
-        * clamp(gloss, 0.0, 1.0);
-    outRGB = 1.0 - (1.0 - outRGB) * (1.0 - glare);
-    outRGB *= 1.0 - smoothstep(0.25, 1.0, localUV.y) * shadow * 0.20;
-    outRGB = swayLight(outRGB, sway);
-
-    float finalOpacity = edgeOpacity * opacity_factor;
-    cogl_color_out = vec4(clamp(outRGB, 0.0, 1.0) * finalOpacity, finalOpacity);
+    float opacity = alpha * opacity_factor;
+    cogl_color_out = vec4(rgb * opacity, opacity);
 }
 
 // Apply the actor's paint opacity. ClutterOffscreenEffect passes the actor's paint opacity to the final

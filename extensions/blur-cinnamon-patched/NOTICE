@@ -33,15 +33,23 @@ extension.js
     entry's corner radius instead of the Rounded Corners one.
   - Glass only keeps its clone of the desklets while one reaches into the rectangle it shows, so a widget
     that moves no longer makes the glass of the dock blur again.
+  - The look of the glass (live.js) and the pointer (touch.js) are started and stopped with the extension.
+  - Liquid Glass surfaces take no parameters and no tint colour from Blur Cinnamon's own settings any
+    more; the Liquid Glass sliders in its settings window have no effect.
 refraction.js
-  - follow_rect(): move the glass without the resize stabiliser.
-  - set_sway() / reset_sway() for the sway uniforms, set_legible() for the legibility knee.
+  - One effect instead of a chain: the shader softens the backdrop itself, so the three Dual Kawase passes
+    of every surface are gone.
+  - set_look() and set_legible(): one look for every surface, sent only where it changed.
+  - follow_rect(): move the glass without the resize stabiliser. The glass lies exactly on its rectangle.
+  - set_sway() / reset_sway() and set_touch() / reset_touch() for the shader's movement.
 refraction.glsl
+  - Rewritten. A clear body that magnifies, a bezel in which the picture folds over and its colours part, a
+    dark and a bright rim line, two lamps with the bands and caustics they leave in thick glass, a soap film.
+  - The light takes its strength and colour from what is behind the glass, and leans after the pointer.
   - Sway uniforms (cloth bend, two ripples, a moving glint).
-  - A "legible" knee keeps the glass's luminance on the readable side of the text colour.
-  - With sway and legible at zero the output is identical to the original shader
+  - A "legible" knee keeps the glass's luminance on the readable side of the text colour, for every look
     (tests/glass-shader-check.py).
+live.js, touch.js, follow.js
+  - New files.
 utils.js
   - The delayed garbage collection (also Rounded Corners') counts what is pinned and waits until nobody looks.
-follow.js
-  - New file.

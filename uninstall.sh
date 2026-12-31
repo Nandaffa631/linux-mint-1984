@@ -154,13 +154,13 @@ PY
     fi
 fi
 
-# the settings scripts keep copies of their own, which no manifest lists
+# the settings scripts keep copies of their own, and the Liquid Glass panel your look; no manifest lists them
 own=()
-for d in .local/state/glass-preset .local/state/mint1984/dock-settings; do
+for d in .local/state/glass-preset .local/state/mint1984/dock-settings .config/liquid-glass; do
     [ ! -d "$H/$d" ] || own+=("~/$d")
 done
 [ ${#own[@]} -eq 0 ] ||
-    echo "note: the settings scripts' own saved values stay in ${own[*]}; delete them if you want nothing left"
+    echo "note: the glass panel's and the settings scripts' own saved values stay in ${own[*]}; delete them if you want nothing left"
 
 if [ $DRY = 0 ]; then
     left=("$STATE"/backup-*/)

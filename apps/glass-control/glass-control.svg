@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- liquid-glass-project: Liquid Glass panel icon (a clear marble on a slider) -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5b7f97"/><stop offset="1" stop-color="#17263a"/></linearGradient>
+    <radialGradient id="body" cx=".5" cy=".5" r=".5"><stop offset=".45" stop-color="#04101c" stop-opacity="0"/><stop offset=".9" stop-color="#04101c" stop-opacity=".42"/><stop offset="1" stop-color="#04101c" stop-opacity=".55"/></radialGradient>
+    <radialGradient id="light" cx=".68" cy=".73" r=".36"><stop offset="0" stop-color="#fffdf4"/><stop offset=".24" stop-color="#fffdf4" stop-opacity=".8"/><stop offset=".55" stop-color="#fff" stop-opacity=".24"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+    <linearGradient id="rim" x1=".2" y1=".1" x2=".8" y2=".9"><stop offset="0" stop-color="#fff"/><stop offset=".45" stop-color="#fff" stop-opacity=".25"/><stop offset=".6" stop-color="#fff" stop-opacity=".2"/><stop offset="1" stop-color="#fff" stop-opacity=".85"/></linearGradient>
+    <linearGradient id="split" x1=".5" y1=".5" x2=".84" y2=".88"><stop offset=".25" stop-color="#ffb36b" stop-opacity="0"/><stop offset=".62" stop-color="#ffb36b" stop-opacity=".65"/><stop offset=".84" stop-color="#7fe0b0" stop-opacity=".6"/><stop offset="1" stop-color="#7fb0ff" stop-opacity=".85"/></linearGradient>
+    <clipPath id="ball"><circle cx="68" cy="64" r="37"/></clipPath>
+  </defs>
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#bg)"/>
+  <path d="M20 64 H31" stroke="#fff" stroke-width="8" stroke-linecap="round"/>
+  <path d="M105 64 H108" stroke="#fff" stroke-opacity=".35" stroke-width="8" stroke-linecap="round"/>
+  <ellipse cx="68" cy="70" rx="38" ry="37" fill="#04101c" fill-opacity=".25"/>
+  <circle cx="68" cy="64" r="37" fill="#7d9db3" fill-opacity=".55"/>
+  <g clip-path="url(#ball)">
+    <path d="M31 60.5 C42 59 53 54 67 54 C71 60 71 68 67 74 C53 74 42 69 31 67.5 Z" fill="#fff" fill-opacity=".94"/>
+    <path d="M105 60.5 C94 59 82 54 67 54 C71 60 71 68 67 74 C82 74 94 69 105 67.5 Z" fill="#fff" fill-opacity=".22"/>
+    <circle cx="68" cy="64" r="37" fill="url(#body)"/>
+    <circle cx="68" cy="64" r="37" fill="url(#light)"/>
+    <circle cx="68" cy="64" r="31.5" fill="none" stroke="url(#split)" stroke-width="3.5"/>
+    <path d="M40 54 A30 30 0 0 1 66 33.5 A5 5 0 0 1 65 39 A25 25 0 0 0 45 55 A3 3 0 0 1 40 54 Z" fill="#fff" fill-opacity=".55"/>
+  </g>
+  <circle cx="68" cy="64" r="36" fill="none" stroke="url(#rim)" stroke-width="2.5"/>
+</svg>

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Liquid Glass
+Comment=Shape, light and colours of the glass, changed while you watch
+Exec=glass-control
+Icon=glass-control
+Terminal=false
+Categories=Settings;DesktopSettings;
+Keywords=glass;blur;transparency;refraction;marble;theme;desktop;
+StartupNotify=true
+StartupWMClass=Glass-control

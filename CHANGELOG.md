@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The glass is new. It is clear now, like a marble: it magnifies what is behind it, folds the picture over at its edge and splits the colours there, and the light it gathers comes out at the far corner with an orange and a blue side. Before, a widget was a grey slab with a thin lens around it.
+- The glass is reactive. It swells under the pointer, sinks when pressed, its light leans after the pointer, and a bright spot passing behind it lights it up.
+- Liquid Glass, a panel for the look of the glass: five presets and a slider each for shape, bending, clearness, colours and light. The desktop follows while you drag. Open it from Control Center.
+- Live wallpapers: the glass shows the same moment as the wallpaper beside it, in every frame. Before, it followed only a few times a second, so a searchlight inside a widget trailed the one outside.
+- Day and night, a change of wallpaper, pausing and going back to a still picture look the same through the glass as next to it.
+- Only the Ministry of Truth ripples now, its window and its widget: where the pointer goes in, where you press, and when a question is sent. Menus, dialogs, notifications, the top bar and the dock keep a small give when they open or are pressed.
+- Each glass surface is drawn in one pass instead of four.
+- The eye in the menu button, the one on the Ministry of Truth card and the live wallpaper's eye draw in the same frames while the pointer is far from them, 30 times a second. Near the pointer they still move at 60.
+- Text on the glass keeps a contrast of 4.5:1 or better in every setting of the panel.
 - Widgets app: what you move, add or remove right after Save is kept. The answer from the desktop, a moment later, used to put it back.
 - Widgets app: the screen preview gets smaller again with the window.
 - Widgets app: "Two columns (right)" starts two more columns when both are full, so many widgets no longer lie on top of each other.

@@ -98,6 +98,8 @@ const CornerEffect = require("./corner");
 const EffectPool = require("./effect_base");
 const Utils = require("./utils.js");
 const Follow = require("./follow");
+const Live = require("./live");
+const Touch = require("./touch");
 const Gio = imports.gi.Gio;
 
 const ANIMATION_TIME = 0.25;
@@ -137,6 +139,7 @@ let originalSizeChangeWindowDone;
 
 let settings;
 let legibleSettings = null, legibleId = 0;   // liquid-glass patch: see watchLegible()
+let glassLook = null, glassTouch = null;     // liquid-glass patch: see live.js and touch.js
 let blurClassicSwitcher;
 let blurPanels;
 let blurPopupMenus;
@@ -203,33 +206,11 @@ function isLiquidGlassBlurType(blurType) {
    return blurType === BlurType.LiquidGlass || blurType === BlurType.DynamicLG;
 }
 
-// The "Blur intensity" setting acts as a percentage (0-100), scale it to the Liquid Glass maximum blur radius
-function liquidGlassBlurRadius(radius) {
-   return Math.min(Refraction.MAX_BLUR_RADIUS, Math.max(0, radius) * Refraction.MAX_BLUR_RADIUS / 100);
-}
-
-// The Liquid Glass effect parameters based on the current settings and the given blur "radius" setting
-function getLiquidGlassParams(radius) {
-   return {
-      strength: settings.liquidGlassStrength,
-      blur_radius: liquidGlassBlurRadius(radius),
-      edge_size: settings.liquidGlassEdgeSize,
-      rim_width: settings.liquidGlassRimWidth,
-      falloff: settings.liquidGlassFalloff,
-      gloss: settings.liquidGlassGloss,
-      tint: 0,   // The generic Tint strength and Tint color settings provide the tinting
-      backdrop_zoom: settings.liquidGlassBackdropZoom,
-      shadow: settings.liquidGlassShadow,
-      rgb_fringing: settings.liquidGlassRgbFringing,
-      texture_repeat: settings.liquidGlassTextureRepeat
-   };
-}
-
-// Update an existing Liquid Glass effect so that it matches the current settings and blur "radius" setting
-function applyLiquidGlassSettings(effect, radius) {
-   let params = getLiquidGlassParams(radius);
-   for (const name in params)
-      effect[name] = params[name];
+// liquid-glass patch: how the glass looks is one set of values for every surface (live.js, the Liquid Glass
+// app), so no surface has parameters of its own. Its tint is part of that look, drawn in the glass: the
+// colour the generic settings lay under a blur would dull what the glass bends.
+function tintOpacity(blurType, opacity) {
+   return isLiquidGlassBlurType(blurType) ? 0 : opacity;
 }
 
 function cancelWindowEnableIdle() {
@@ -1944,19 +1925,18 @@ class BlurBase {
       EffectPool.releaseToPool(BlurBase.gaussianEffectCache, effect);
    }
 
-   _aquireLiquidGlassEffect(radius) {
+   _aquireLiquidGlassEffect() {
       if (BlurBase.liquidGlassEffectCache.length > 0) {
-         let effect = BlurBase.liquidGlassEffectCache.pop();
-         applyLiquidGlassSettings(effect, radius);
-         return(effect);
+         return(BlurBase.liquidGlassEffectCache.pop());
       } else {
-         return(new Refraction.RefractionEffect( getLiquidGlassParams(radius) ));
+         return(new Refraction.RefractionEffect());
       }
    }
 
    _releaseLiquidGlassEffect(effect) {
-      // Don't let a viewport's glass rect or sway follow the effect to its next user
+      // Don't let a viewport's glass rect, sway or touch follow the effect to its next user
       effect.reset_sway();
+      effect.reset_touch();
       effect.glass_rect = null;
       EffectPool.releaseToPool(BlurBase.liquidGlassEffectCache, effect);
    }
@@ -2111,7 +2091,7 @@ class BlurBase {
       } else if (blurType === BlurType.DualKawase || blurType === BlurType.DynamicDK) {
          blurEffect = this._aquireDualKawaseEffect(radius);
       } else if (isLiquidGlassBlurType(blurType)) {
-         blurEffect = this._aquireLiquidGlassEffect(radius);
+         blurEffect = this._aquireLiquidGlassEffect();
       }
       if (saturation < 100)
          desatEffect = this._aquireDesaturateEffect( (100-saturation)/100 );
@@ -2131,7 +2111,7 @@ class BlurBase {
       }
 
       // Add a dimmer child to the background so we can change the colorization and dimming of the background
-      let dimmerColor = this._getColor( blendColor, opacity );
+      let dimmerColor = this._getColor( blendColor, tintOpacity(blurType, opacity) );
       let dimmer = new Clutter.Actor({width: background.width, height: background.height, background_color: dimmerColor});
       let group = new St.Group({clip_to_allocation: true});
       group.set_size( background.width, background.height);
@@ -2329,7 +2309,7 @@ class BlurBase {
             background.remove_effect(curEffect);
             this._releaseBlurEffect(curEffect);
          }
-         let blurEffect = this._aquireLiquidGlassEffect(radius);
+         let blurEffect = this._aquireLiquidGlassEffect();
          background.add_effect_with_name( BLUR_EFFECT_NAME, blurEffect );
       } else if (blurType === BlurType.Transparent && Meta.is_wayland_compositor() && curEffect) {
          // Wayland keeps the same actor when switching to Transparent, so just drop the blur
@@ -2373,10 +2353,6 @@ class BlurBase {
          curEffect.use_base_pixel = settings.montecarloUseBasePixel;
          curEffect.prefer_closer_pixels = settings.montecarloPerferCloserPixels;
       }
-      // If Liquid Glass, update it's settings
-      if (curEffect instanceof Refraction.RefractionEffect) {
-         applyLiquidGlassSettings(curEffect, radius);
-      }
       this._syncLiquidGlassCornerRadius(background);
       // Setup/Adjust the desaturation effect
       curEffect = background.get_effect(DESAT_EFFECT_NAME);
@@ -2389,7 +2365,7 @@ class BlurBase {
          background.add_effect_with_name( DESAT_EFFECT_NAME, desatEffect );
       }
       // Setup the colorization/dimming
-      let dimmerColor = this._getColor( blendColor, opacity );
+      let dimmerColor = this._getColor( blendColor, tintOpacity(blurType, opacity) );
       background._blurCinnamonDimmer.set_background_color(dimmerColor);
       return(background);
    }
@@ -2446,7 +2422,7 @@ class BlurBase {
             viewport.remove_effect(curEffect);
             this._releaseBlurEffect(curEffect);
          }
-         viewport.add_effect_with_name( BLUR_EFFECT_NAME, this._aquireLiquidGlassEffect(radius) );
+         viewport.add_effect_with_name( BLUR_EFFECT_NAME, this._aquireLiquidGlassEffect() );
       }
       curEffect = this._getBlurEffect(viewport);
       if ((curEffect instanceof GaussianBlur.GaussianBlurEffect || curEffect instanceof MonteCarloBlur.MonteCarloBlurEffect || curEffect instanceof DualKawaseBlur.DualFilteringBlurEffect) && curEffect.radius != radius) {
@@ -2456,9 +2432,6 @@ class BlurBase {
          curEffect.iterations = settings.montecarloIterations;
          curEffect.use_base_pixel = settings.montecarloUseBasePixel;
          curEffect.prefer_closer_pixels = settings.montecarloPerferCloserPixels;
-      }
-      if (curEffect instanceof Refraction.RefractionEffect) {
-         applyLiquidGlassSettings(curEffect, radius);
       }
       this._syncLiquidGlassCornerRadius(viewport);
 
@@ -2471,7 +2444,7 @@ class BlurBase {
          viewport.add_effect_with_name( DESAT_EFFECT_NAME, this._aquireDesaturateEffect( (100-saturation)/100 ) );
       }
 
-      let dimmerColor = this._getColor( blendColor, opacity );
+      let dimmerColor = this._getColor( blendColor, tintOpacity(blurType, opacity) );
       background._blurCinnamonDimmer.set_background_color(dimmerColor);
 
       // The blur's sampling reach - and so viewport's margin - depends on the blur type and radius, so
@@ -3798,7 +3771,7 @@ class BlurPanels extends BlurBase {
             if (!panelSettings ) return;
             let [opacity, blendColor, blurType, radius, saturation, customCSS] = panelSettings;
 
-            let dimmerColor = this._getColor( blendColor, opacity );
+            let dimmerColor = this._getColor( blendColor, tintOpacity(blurType, opacity) );
             blurredPanel.background._blurCinnamonDimmer.set_background_color(dimmerColor);
 
             // See the matching comment in _onEnterEvent - the desat effect lives on viewport once
@@ -4467,7 +4440,7 @@ class BlurDesktop extends BlurBase {
       this._blurEnabled = !!this._blurEffect;
       this._desatEffect = new Clutter.DesaturateEffect({ factor: (100 - saturation) / 100 });
       // A dimmer child of the target so we can change the colorization and dimming of the background
-      let dimmerColor = this._getColor( blendColor, opacity );
+      let dimmerColor = this._getColor( blendColor, tintOpacity(blurType, opacity) );
       this._dimmer = new Clutter.Actor({x_expand: true, y_expand: true, width: global.screen_width, height: global.screen_height, background_color: dimmerColor});
 
       // Always keep the dimmer at the screen size (this used to be connected only with the "without focus" option)
@@ -4599,7 +4572,7 @@ class BlurDesktop extends BlurBase {
       if (this._desatEffect.factor !== (100-saturation)/100) {
          this._desatEffect.set_factor((100-saturation)/100);
       }
-      let dimmerColor = this._getColor( blendColor, opacity );
+      let dimmerColor = this._getColor( blendColor, tintOpacity(blurType, opacity) );
       this._dimmer.set_background_color(dimmerColor);
       if (this._connected) {
          this._onFocusChanged();
@@ -6272,8 +6245,6 @@ class BlurDesklets extends BlurBase {
 
    // A string that changes whenever a global, blur type specific setting used by the given blur type changes
    _getExtraEffectSignature(blurType, radius) {
-      if (isLiquidGlassBlurType(blurType))
-         return JSON.stringify( getLiquidGlassParams(radius) );
       if (blurType === BlurType.MonteCarlo || blurType === BlurType.DynamicMC)
          return `${settings.montecarloIterations}/${settings.montecarloUseBasePixel}/${settings.montecarloPerferCloserPixels}`;
       return "";
@@ -6440,15 +6411,6 @@ class BlurSettings {
       this.bind('monte-carlo-use-base-pixel', 'montecarloUseBasePixel', blurChanged);
       this.bind('monte-carlo-prefer-closer-pixels', 'montecarloPerferCloserPixels', blurChanged);
 
-      this.bind('liquid-glass-strength', 'liquidGlassStrength', blurChanged);
-      this.bind('liquid-glass-edge-size', 'liquidGlassEdgeSize', blurChanged);
-      this.bind('liquid-glass-rim-width', 'liquidGlassRimWidth', blurChanged);
-      this.bind('liquid-glass-falloff', 'liquidGlassFalloff', blurChanged);
-      this.bind('liquid-glass-gloss', 'liquidGlassGloss', blurChanged);
-      this.bind('liquid-glass-backdrop-zoom', 'liquidGlassBackdropZoom', blurChanged);
-      this.bind('liquid-glass-shadow', 'liquidGlassShadow', blurChanged);
-      this.bind('liquid-glass-rgb-fringing', 'liquidGlassRgbFringing', blurChanged);
-      this.bind('liquid-glass-texture-repeat', 'liquidGlassTextureRepeat', blurChanged);
 
       this.bind('overview-opacity',    'overviewOpacity');
       this.bind('overview-blurType',   'overviewBlurType');
@@ -6843,16 +6805,32 @@ function init(extensionMeta) {
 // liquid-glass patch: the glass keeps its luminance on the readable side of the theme's text colour
 function watchLegible() {
    legibleSettings = new Gio.Settings({schema_id: 'org.cinnamon.theme'});
-   const apply = () => {
-      Refraction.set_legible(legibleSettings.get_string('name').includes('Light') ? -1 : 1);
-      global.stage.queue_redraw();
-   };
+   const apply = () => Refraction.set_legible(legibleSettings.get_string('name').includes('Light') ? -1 : 1);
    legibleId = legibleSettings.connect('changed::name', apply);
    apply();
 }
 
+// Both switches of the Effects page, as in Cinnamon's windowManager.js, and the one for all of GTK
+let interfaceSettings = null;
+const motionAllowed = () => Main.animations_enabled && global.settings.get_boolean('desktop-effects') &&
+   interfaceSettings.get_boolean('enable-animations');
+
+function startGlass() {
+   interfaceSettings = new Gio.Settings({ schema_id: 'org.cinnamon.desktop.interface' });
+   glassLook = new Live.Live({ apply: (look) => Refraction.set_look(look), motion: motionAllowed });
+   glassLook.enable();
+   glassTouch = Touch.start({ surfaces: Refraction.surfaces, motion: motionAllowed });
+}
+
+function stopGlass() {
+   glassTouch?.destroy();
+   glassLook?.disable();
+   glassTouch = glassLook = null;
+}
+
 function enable() {
    watchLegible();
+   startGlass();
    settings = new BlurSettings(metaData.uuid);
 
    // Save the version number to the settings so that the About page can read it (is there a better way?)
@@ -6948,6 +6926,7 @@ function enable() {
 }
 
 function disable() {
+  stopGlass();
   legibleSettings.disconnect(legibleId);
   legibleSettings = null;
   cancelWindowEnableIdle();

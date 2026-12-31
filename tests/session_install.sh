@@ -96,6 +96,9 @@ check "drop autostart gone" test ! -e "$H/.config/autostart/glass-localsend-drop
 check "other autostart kept" test -f "$H/.config/autostart/other.desktop"
 check "fallback autostart not installed" test ! -e "$H/.config/autostart/glass-idle-autostart.desktop"
 check "Exec= points into this home" grep -qx "Exec=$H/.local/bin/glass-standby" "$H/.local/share/applications/glass-standby.desktop"
+check "glass panel installed, executable" test -x "$H/.local/bin/glass-control"
+check "with its launcher into this home" grep -qx "Exec=$H/.local/bin/glass-control" "$H/.local/share/applications/glass-control.desktop"
+for f in glass-control.svg glass-control-symbolic.svg; do check "and $f" test -f "$H/.local/share/icons/hicolor/scalable/apps/$f"; done
 foreign=$(grep -rh '^Exec=' "$H/.local/share/applications" | grep -v "$H" | grep -c /home/)
 check "no foreign home in launchers" test "$foreign" = 0
 check "own gtk.css kept" grep -q "my own css" "$H/.config/gtk-3.0/gtk.css"
@@ -190,6 +193,12 @@ if [ -f "$zip" ] && [ -f "$PATCH/6.0/refraction.js" ]; then
     files_only >/dev/null
     wrong=$(cd "$PATCH" && find . -type f ! -path '*/.*' ! -name LICENSE | while read -r f; do cmp -s "$f" "$H/$BLUR/$f" || echo "$f"; done)
     check "upstream Blur 2.7.1 is patched" test -z "$wrong"
+    live_there() { test -f "$H/$BLUR/6.0/follow.js" && cmp "$PATCH/6.0/live.js" "$H/$BLUR/6.0/live.js"; }
+    check "live.js is next to follow.js" live_there
+    echo "// liquid-glass patch: an earlier live.js" > "$H/$BLUR/6.0/live.js"
+    rm "$H/.local/state/mint1984/installed.sha256"
+    files_only >/dev/null
+    check "an earlier live.js of ours is updated" live_there
     blurhome blur-updated
     files_only >/dev/null
     sed -i 's/2\.7\.1/2.8.0/' "$H/$BLUR/metadata.json"
@@ -212,6 +221,7 @@ if [ -f "$zip" ] && [ -f "$PATCH/6.0/refraction.js" ]; then
     check "and writes nothing" test ! -e "$H/$BLUR"
     out=$(files_only)
     check "no Blur Cinnamon: 2.7.1 is installed and patched" is_patched
+    check "live.js comes with it" live_there
     check "with its licence" test -s "$H/$BLUR/LICENSE"
     check "and nothing to complain about" test -z "$(grep 'note: Blur' <<< "$out")"
     out=$(files_only)
@@ -225,6 +235,7 @@ if [ -f "$zip" ] && [ -f "$PATCH/6.0/refraction.js" ]; then
     snapshot "$H" > "$T/blur-swap.list"
     files_only --blur >/dev/null
     check "--blur: 2.7.1 replaces it, patched" is_patched
+    check "--blur: live.js comes with it" live_there
     check "--blur: nothing of the other version stays" test ! -e "$H/$BLUR/6.0/newer.js"
     out=$(files_only)
     check "--blur: afterwards a plain run changes nothing" grep -q "Nothing to change" <<< "$out"
@@ -295,6 +306,27 @@ echo '{"radius": {"type": "spinbutton", "default": 10}}' > "$H/$BLUR/6.0/setting
 rm -f "$T/reads.log"
 install_full "$H" --dry-run >/dev/null
 check "dry run reads the real settings" grep -qx session "$T/reads.log"
+
+# an update keeps the preset in use and the look made in the panel; a fresh install writes no look at all
+mkhome tuned; H=$T/tuned
+mkdir -p "$H/$BLUR/6.0" "$H/.local/state/glass-preset" "$H/.config/liquid-glass"
+echo '{"radius": {"type": "spinbutton", "default": 10}, "windows-inclusion-list": {"type": "list", "default": []}}' > "$H/$BLUR/6.0/settings-schema.json"
+echo liquid > "$H/.local/state/glass-preset/current"
+echo '{"preset": "marble", "tint": 0.5}' > "$H/.config/liquid-glass/look.json"
+install_full "$H" >/dev/null
+SPICE=$H/.config/cinnamon/spices/BlurCinnamon@klangman/BlurCinnamon@klangman.json
+check "update keeps the preset" grep -qx liquid "$H/.local/state/glass-preset/current"
+check "and writes its values" python3 -c 'import json, sys; assert json.load(open(sys.argv[1]))["radius"]["value"] == 9' "$SPICE"
+check "and keeps the look" grep -qx '{"preset": "marble", "tint": 0.5}' "$H/.config/liquid-glass/look.json"
+check "the panel's window is glass" grep -q '"Glass-control"' "$SPICE"
+out=$(uninstall_full "$H")
+check "uninstall names the look it leaves" grep -qF "~/.config/liquid-glass" <<< "$out"
+check "uninstall takes the glass settings back" test ! -e "$SPICE"
+mkhome untuned; H=$T/untuned
+mkdir -p "$H/$BLUR/6.0"
+echo '{"radius": {"type": "spinbutton", "default": 10}}' > "$H/$BLUR/6.0/settings-schema.json"
+install_full "$H" >/dev/null
+check "a fresh install writes no look" test ! -e "$H/.config/liquid-glass"
 
 # the old autostart entries stay when the extension that replaces them does not get enabled
 autostart_kept() { test -f "$H/.config/autostart/glass-idle.desktop" -a -f "$H/.config/autostart/glass-localsend-drop.desktop"; }

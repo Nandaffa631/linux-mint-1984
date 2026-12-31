@@ -16,6 +16,7 @@ Reference machine: Linux Mint 22.3, Cinnamon 6.6.9, X11, AMD RX 580, 1366x768 sc
 | Windows Keys (extension) | 1.0 | `extensions/windows-keys@liquid-glass` | same |
 | Control Center (applet) | 1.1 | `applets/control-center@liquid-glass` | `~/.local/share/cinnamon/applets/` |
 | Glass Widgets (desklet) | 1.4 | `desklets/glass-widgets@liquid-glass` | `~/.local/share/cinnamon/desklets/` |
+| Liquid Glass panel | | `apps/glass-control` | `~/.local/bin`; the look is in `~/.config/liquid-glass/look.json` |
 | Widgets app | | `apps/glass-widgets-editor` | `~/.local/bin`, `~/.local/share/glass-widgets/` |
 | Ministry of Truth | | `apps/ministry-of-truth` | `~/.local/bin` |
 | StandBy | | `scripts/glass-standby`, `standby/` | `~/.local/bin`, `~/.local/share/glass-standby/` |

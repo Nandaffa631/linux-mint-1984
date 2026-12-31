@@ -446,7 +446,10 @@ run_writers() {                          # run_writers HOME
         seed_settings "$home" $BLUR_UUID "$(printf '%s\n' "$blur"/*/settings-schema.json | tail -n 1)"
         cp "$REPO/scripts/glass-preset" "$TMP/glass-preset"
         chmod 755 "$TMP/glass-preset"
-        HOME=$home "$TMP/glass-preset" 1984 > "$TMP/writer.log" 2>&1 ||
+        # an update keeps the preset in use, and never touches a look made in the Liquid Glass panel
+        local preset=1984 chosen=$H/.local/state/glass-preset/current
+        [ ! -s "$chosen" ] || preset=$(head -n 1 "$chosen")
+        HOME=$home "$TMP/glass-preset" "$preset" --keep-look > "$TMP/writer.log" 2>&1 ||
             note "the glass preset was not applied: $(tail -n 1 "$TMP/writer.log")"
     fi
 }

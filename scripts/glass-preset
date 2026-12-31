@@ -2,13 +2,16 @@
 # glass-preset: the one glass. Every surface (dock, top bar, menus, notifications, tooltips, OSD,
 # Alt+Tab, desklets, dialogs, our own windows) reads the same values, so a preset moves all of them.
 #   glass-preset 1984      the default: the dock look this project is tuned to
-#   glass-preset liquid    bolder: wider and stronger lens, more colour split, thinner tint
-#   glass-preset classic   soft wide bezel, no colour split
+#   glass-preset marble | bubble | water | frosted    the other looks of the Liquid Glass panel
+#   glass-preset liquid | classic    older names: the looks water and frosted
 #   glass-preset original  the values from before the first switch
 #   glass-preset status
-# Add --mode light|dark to pick the tint; without it the current Cinnamon theme decides.
-# Changes Blur Cinnamon's settings file and, if Rounded Corners is installed, its exclusion list (our
-# own glass windows must not get its corners and shadow), then asks Cinnamon to reload (no restart).
+# Add --mode light|dark when the theme changes (glass-appearance does); without it the current Cinnamon
+# theme decides. With --mode and the preset that is on already, the look you made yourself stays.
+# --keep-look leaves the look alone in any case (the installer uses it).
+# Changes Blur Cinnamon's settings file, the look in ~/.config/liquid-glass/look.json (see live.js in
+# extensions/blur-cinnamon-patched) and, if Rounded Corners is installed, its exclusion list (our own
+# glass windows must not get its corners and shadow), then asks Cinnamon to reload (no restart).
 set -euo pipefail
 [ "$(id -u)" != 0 ] || { echo "do not run as root"; exit 1; }
 UUID="BlurCinnamon@klangman"
@@ -16,11 +19,13 @@ JSON="$HOME/.config/cinnamon/spices/$UUID/$UUID.json"
 CORNERS="RoundedCorners@klangman"
 CORNERS_JSON="$HOME/.config/cinnamon/spices/$CORNERS/$CORNERS.json"
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/glass-preset"
+LOOK="${XDG_CONFIG_HOME:-$HOME/.config}/liquid-glass/look.json"
 
-name="" mode=""
+name="" mode="" keep=0
 while [ $# -gt 0 ]; do
     case $1 in
-        --mode) mode=${2:-}; shift 2 ;;
+        --mode) mode=${2:-}; keep=same; shift 2 ;;
+        --keep-look) keep=1; shift ;;
         *) name=$1; shift ;;
     esac
 done
@@ -30,9 +35,11 @@ if [ -z "$mode" ]; then
 fi
 [ -f "$JSON" ] || { echo "Blur Cinnamon has no settings file yet: $JSON" >&2; exit 1; }
 
-python3 -I - "$JSON" "$name" "$mode" "$STATE" "$CORNERS_JSON" <<'EOF' | while read -r uuid key; do
+bus() { dbus-send --session --dest=org.Cinnamon --type=method_call "$@" 2>/dev/null || true; }
+
+python3 -I - "$JSON" "$name" "$mode" "$STATE" "$CORNERS_JSON" "$LOOK" "$keep" <<'EOF' | while read -r uuid key; do
 import json, os, sys
-path, name, mode, state, corners = sys.argv[1:6]
+path, name, mode, state, corners, look_file, keep = sys.argv[1:8]
 
 def look(strength, edge, rim, falloff, gloss, shadow, fringe, radius, dark, light):
     return {"radius": radius, "liquid-glass-strength": strength, "liquid-glass-edge-size": edge,
@@ -45,6 +52,11 @@ PRESETS = {
     "liquid":  look(1.00, 34, 5.0, 1.8, 0.70, 0.36, 0.30, 9, 10, 48),
     "classic": look(0.55, 26, 2.4, 3.6, 0.25, 0.50, 0.00, 12, 14, 58),
 }
+# The look of the glass that goes with it, by the names live.js knows. The looks that came with the panel
+# share the values of 1984 for the rest.
+LOOKS = {"1984": "1984", "liquid": "water", "classic": "frosted"}
+for look_name in ("marble", "bubble", "water", "frosted"):
+    PRESETS[look_name], LOOKS[look_name] = PRESETS["1984"], look_name
 ALIASES = {"ziuus": "1984", "strong": "liquid"}     # names used by older test scripts
 # Surfaces Blur Cinnamon can give their own values. None may have any: override off, and the values
 # mirror the general ones in case somebody switches an override on again.
@@ -58,8 +70,9 @@ FIXED = {                                           # the same in every preset
     **{f"allow-transparent-color-{s}": True for s in ("panels", "popup", "notifications", "tooltips",
                                                       "switcher", "osd")},
 }
-# Windows are glass only by explicit inclusion: just the Ministry of Truth app.
-MINISTRY = ["Ministry-of-truth", "org.liquidglass.MinistryOfTruth.desktop"]
+# Windows are glass only by explicit inclusion: just the Ministry of Truth app and the glass's own panel.
+OUR_WINDOWS = ["Ministry-of-truth", "org.liquidglass.MinistryOfTruth.desktop",
+               "Glass-control", "glass-control.desktop"]
 
 def target_for(preset):
     values = dict(PRESETS[preset])
@@ -82,12 +95,29 @@ saved = os.path.join(state, "original-all.json")
 if not os.path.exists(saved):
     json.dump(current(managed), open(saved, "w"), indent=2)
 
+def read_look():
+    try:
+        with open(look_file) as f:
+            glass = json.load(f)
+        return glass if isinstance(glass, dict) else None
+    except (OSError, ValueError):
+        return None
+
+saved_look = os.path.join(state, "original-look.json")     # "null": there was none
+if not os.path.exists(saved_look):
+    json.dump(read_look(), open(saved_look, "w"), indent=2)
+
 if name == "status":
     now = current(managed)
-    matches = next((p for p in PRESETS if all(now.get(k) == v for k, v in target_for(p).items() if k in d)), "custom")
+    try:                                        # several presets share their other values: the last one chosen
+        last = [open(os.path.join(state, "current")).read().strip()]
+    except OSError:
+        last = []
+    matches = next((p for p in [p for p in last if p in PRESETS] + list(PRESETS) if all(now.get(k) == v for k, v in target_for(p).items() if k in d)), "custom")
     print(f"preset: {matches} ({mode})", file=sys.stderr)
-    for k in ("radius", "opacity", "liquid-glass-strength", "liquid-glass-edge-size", "liquid-glass-rgb-fringing"):
-        print(f"  {k} = {now.get(k)}", file=sys.stderr)
+    glass = read_look() or {}
+    own = ", ".join(k for k in glass if k != "preset")
+    print(f"  look = {glass.get('preset', '1984')}" + (f", changed by hand: {own}" if own else ""), file=sys.stderr)
     sys.exit(0)
 
 name = ALIASES.get(name, name)
@@ -96,7 +126,7 @@ if name == "original":
 elif name in PRESETS:
     target = target_for(name)
     rows = [dict(r) for r in d.get("windows-inclusion-list", {}).get("value", [])]
-    for app in MINISTRY:
+    for app in OUR_WINDOWS:
         row = next((r for r in rows if r.get("application") == app), None)
         if row is None:
             rows.append(row := {"application": app})
@@ -105,10 +135,12 @@ elif name in PRESETS:
                    corner_radius=18, corner_top=True, corner_bottom=True, own_corners=True)   # see NOTICE
     target["windows-inclusion-list"] = rows
 else:
-    print("usage: glass-preset 1984|liquid|classic|original|status [--mode light|dark]", file=sys.stderr)
+    print("usage: glass-preset 1984|liquid|classic|marble|bubble|water|frosted|original|status"
+          " [--mode light|dark] [--keep-look]", file=sys.stderr)
     sys.exit(2)
 
 def write(file, data):
+    os.makedirs(os.path.dirname(file), exist_ok=True)
     with open(file + ".tmp", "w") as f:
         json.dump(data, f, indent=4)
     os.replace(file + ".tmp", file)
@@ -132,7 +164,7 @@ if EXCLUDE in rc:
         if not os.path.exists(saved_corners):
             json.dump(before, open(saved_corners, "w"), indent=2)
         after = [dict(r) for r in before]
-        for app in MINISTRY:
+        for app in OUR_WINDOWS:
             row = next((r for r in after if r.get("application") == app), None)
             if row is None:
                 after.append(row := {"application": app})
@@ -142,11 +174,32 @@ if EXCLUDE in rc:
         write(corners, rc)
         print("RoundedCorners@klangman", EXCLUDE)
         changed.append(EXCLUDE)
+
+# The look: a name is enough, live.js knows the numbers.
+chosen = os.path.join(state, "current")
+try:
+    previous = open(chosen).read().strip()
+except OSError:
+    previous = "1984"
+if name == "original":
+    glass = json.load(open(saved_look))
+    if glass is not None:
+        write(look_file, glass)
+    elif os.path.exists(look_file):
+        os.remove(look_file)
+    print("look Reload")
+elif keep != "1" and not (keep == "same" and name == previous):
+    write(look_file, {"preset": LOOKS[name]})
+    print("look", LOOKS[name])
+
 if name != "original":
-    with open(os.path.join(state, "current"), "w") as f:
+    with open(chosen, "w") as f:
         f.write(name + "\n")
 print(f"preset: {name} ({mode}), {len(changed)} value(s) changed", file=sys.stderr)
 EOF
-    dbus-send --session --dest=org.Cinnamon --type=method_call /org/Cinnamon \
-        org.Cinnamon.updateSetting string:"$uuid" string:"$uuid" string:"$key" string:"" 2>/dev/null || true
+    case "$uuid $key" in
+        "look Reload") bus /org/liquidglass/Look org.liquidglass.Look.Reload ;;
+        look*) bus /org/liquidglass/Look org.liquidglass.Look.Preset string:"$key" ;;
+        *) bus /org/Cinnamon org.Cinnamon.updateSetting string:"$uuid" string:"$uuid" string:"$key" string:"" ;;
+    esac
 done
