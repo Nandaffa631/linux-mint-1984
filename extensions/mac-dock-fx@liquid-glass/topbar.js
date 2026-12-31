@@ -37,7 +37,6 @@ var TopBar = class {
         this._laterId = 0;
         this._releaseId = 0;
         this._pressed = null;
-        this._inside = false;
         this._fullscreen = false;
         this._reserve = null;
         this._strip = null;
@@ -92,7 +91,7 @@ var TopBar = class {
             this._detach();
         });
         this._connect(actor, 'captured-event', (a, event) => this._captured(event));
-        this._connect(actor, 'enter-event', () => this._pointerEntered());
+        this._connect(actor, 'enter-event', () => this._pointerMoved());
         this._connect(actor, 'motion-event', () => this._pointerMoved());
         this._connect(actor, 'leave-event', () => this._pointerMoved());
         this._connect(actor, 'notify::visible', () => {
@@ -133,7 +132,7 @@ var TopBar = class {
         Main.layoutManager.addChrome(this._strip,
             { affectsStruts: false, affectsInputRegion: true, visibleInFullscreen: false });
         this._strip.connect('motion-event', () => { this._pointerMoved(); return Clutter.EVENT_STOP; });
-        this._strip.connect('enter-event', () => this._pointerEntered());
+        this._strip.connect('enter-event', () => this._pointerMoved());
         this._strip.connect('leave-event', () => this._pointerMoved());
         this._strip.connect('button-press-event', (a, event) => this._stripPress(event));
         this._strip.connect('button-release-event', (a, event) => this._stripRelease(event));
@@ -163,7 +162,6 @@ var TopBar = class {
     _rest() {
         this._unpress();
         this._ticker.remove(this._job);
-        this._inside = false;
         this._leanX.set(0);
         this._dip.set(0);
         this._enter.set(0);
@@ -279,21 +277,10 @@ var TopBar = class {
         this._animate();
     }
 
-    _pointerEntered() {
-        const [x, y] = global.get_pointer();
-        if (!this._inside) {
-            this._sway.kick(this.panel.actor, { x, y, amplitude: 4, bendY: 70, hang: [0, 1] });
-            this._inside = true;
-        }
-        this._pointerMoved();
-        return Clutter.EVENT_PROPAGATE;
-    }
-
     _pointerMoved() {
         const [x, y] = global.get_pointer();
         const actor = this.panel.actor;
         const inside = x >= actor.x && x <= actor.x + actor.width && y >= this._monitor.y && y <= actor.y + actor.height;
-        this._inside = inside;
         // while pressed the bar holds still, so the target does not slip from under the finger
         if (this._floating && !this._pressed)
             this._leanX.to(inside ? Maths.lean(x, this._monitor.x + (this._monitor.width - actor.width) / 2, actor.width, LEAN) : 0);
@@ -378,22 +365,21 @@ var TopBar = class {
     _captured(event) {
         const type = event.type();
         if (type === Clutter.EventType.BUTTON_PRESS) {
-            const [x, y] = event.get_coords();
-            this._press(this._itemAtX(x), x, y);
+            this._press(this._itemAtX(event.get_coords()[0]));
         } else if (type === Clutter.EventType.BUTTON_RELEASE) {
             this._unpress();
         }
         return Clutter.EVENT_PROPAGATE;
     }
 
-    _press(actor, x, y) {
+    _press(actor) {
         this._pressed = actor;
         if (actor) {
             actor.set_pivot_point(0.5, 0.5);
             this._items.get(actor).press.to(PRESS_SCALE);
         }
         this._dip.to(1);
-        this._sway.kick(this.panel.actor, { x, y, amplitude: 3, bendY: 40, hang: [0, 1] });
+        this._sway.kick(this.panel.actor, { bendY: 40, hang: [0, 1] });
         this._animate();
         // the release is grabbed by the menu that opens: let go on our own
         if (this._releaseId) GLib.source_remove(this._releaseId);
@@ -417,10 +403,9 @@ var TopBar = class {
     // A click in the gap above the bar goes to the item below it. The item is told on release: a menu
     // opened on press would be closed again by that same release landing outside it.
     _stripPress(event) {
-        const [x, y] = event.get_coords();
-        this._stripItem = this._itemAtX(x);
+        this._stripItem = this._itemAtX(event.get_coords()[0]);
         if (!this._stripItem) return Clutter.EVENT_PROPAGATE;
-        this._press(this._stripItem, x, y);
+        this._press(this._stripItem);
         return Clutter.EVENT_STOP;
     }
 

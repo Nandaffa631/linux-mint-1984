@@ -1,6 +1,6 @@
 // Menus: they open out of their button on a spring (.92 to 1), their first rows arrive one after
-// another, one highlight glides between rows, and a click ripples the glass. Also keeps menus clear
-// of the floating bar and dock. Only transforms and opacity: nothing here delays typing or actions.
+// another, and one highlight glides between rows. Also keeps menus clear of the floating bar and dock.
+// Only transforms and opacity: nothing here delays typing or actions.
 const GLib = imports.gi.GLib;
 const Meta = imports.gi.Meta;
 const St = imports.gi.St;
@@ -35,7 +35,6 @@ var Menus = class {
         this._pillAlpha = new Spring('hover', 0, 0.004);
         this._active = null;         // the highlighted row
         this._leaveId = 0;
-        this._hovers = new Map();    // menu actor -> stop listening
         this._glided = new Map();    // menu actors carrying lg-glide -> destroy signal id
         this._previews = new Set();  // preview menus that are open
         this._previewClosed = -Infinity;   // ms, when the last one closed
@@ -84,10 +83,6 @@ var Menus = class {
             original.call(this, active);
             if (changed) menus._guard(() => menus._highlight(this.actor, active));
         });
-        this._patch(Item, 'activate', original => function (event, keepMenu) {
-            menus._guard(() => menus._clicked(this.actor));
-            return original.call(this, event, keepMenu);
-        });
     }
 
     disable() {
@@ -98,8 +93,6 @@ var Menus = class {
         this._cancelLeave();
         if (this._pill) { this._pill.destroy(); this._pill = null; }
         this._active = null;
-        for (const stop of this._hovers.values()) stop();
-        this._hovers.clear();
         // without the gliding pill the theme's own row highlight has to come back
         for (const [actor, id] of this._glided) {
             actor.disconnect(id);
@@ -119,15 +112,12 @@ var Menus = class {
         this._springs.get(actor)?.finish();   // also one still closing
         if (!menu.animating) {
             actor.set_scale(1, 1);
-            this._listen(actor, 1);
             if (menu.constructor.name === PREVIEW) this._preview(menu);
             return;
         }
 
-        const { py, clickX, clickY } = this._pivot(menu);
+        const hang = this._pivot(menu) ? -1 : 1;
         actor.set_scale(OPEN_SCALE, OPEN_SCALE);
-        const hang = py ? -1 : 1;
-        this._listen(actor, hang);
 
         const spring = new Spring('menuOpen', OPEN_SCALE, 0.001);
         spring.to(1);
@@ -147,26 +137,24 @@ var Menus = class {
             return again;
         });
 
-        this._sway.kick(actor, { x: clickX, y: clickY, amplitude: 9, bendY: 160 * hang, hang: [0, hang] });
+        this._sway.kick(actor, { bendY: 110 * hang, hang: [0, hang] });
         this._stagger(menu, hang);
     }
 
-    // grow out of the button that opened it
+    // Grow out of the button that opened it. Returns 0 below that button, 1 above it.
     _pivot(menu) {
         const actor = menu.actor;
         const [mw, mh] = actor.get_size();
-        let px = 0.5, py = 0, clickX = null, clickY = null;
+        let px = 0.5, py = 0;
         if (menu.sourceActor && mw > 0 && mh > 0) {
             const [sx, sy] = menu.sourceActor.get_transformed_position();
             const [sw, sh] = menu.sourceActor.get_transformed_size();
             const [fx, fy] = menu._calculatePosition();
             px = Math.min(1, Math.max(0, (sx + sw / 2 - fx) / mw));
             py = (sy + sh / 2) <= fy + mh / 2 ? 0 : 1;
-            clickX = sx + sw / 2;
-            clickY = py ? fy + mh : fy;
         }
         actor.set_pivot_point(px, py);
-        return { py, clickX, clickY };
+        return py;
     }
 
     // The first preview fades and grows out of its icon; from one icon straight to the next it is
@@ -196,12 +184,6 @@ var Menus = class {
             this._previews.delete(menu);
         });
         this._springs.set(actor, job);
-    }
-
-    // the open menu answers the pointer like the bar does
-    _listen(actor, hang) {
-        this._hovers.get(actor)?.();
-        this._hovers.set(actor, this._sway.hover(actor, { hang: [0, hang] }));
     }
 
     // rows of the menu, sections opened up
@@ -263,8 +245,6 @@ var Menus = class {
     _closed(menu) {
         const actor = menu.actor;
         if (this._previews.delete(menu)) this._previewClosed = GLib.get_monotonic_time() / 1000;
-        this._hovers.get(actor)?.();
-        this._hovers.delete(actor);
         this._springs.get(actor)?.finish();
         this._rows.get(actor)?.finish();
         this._dropPill();
@@ -330,10 +310,7 @@ var Menus = class {
         const glide = menu.actor;
         glide.add_style_class_name('lg-glide');
         if (!this._glided.has(glide))
-            this._glided.set(glide, glide.connect('destroy', () => {
-                this._glided.delete(glide);
-                this._hovers.delete(glide);
-            }));
+            this._glided.set(glide, glide.connect('destroy', () => this._glided.delete(glide)));
         if (!this._pill) {
             this._pill = new St.Widget({ style_class: 'lg-menu-pill', reactive: false, opacity: 0 });
             Main.uiGroup.add_child(this._pill);
@@ -378,16 +355,6 @@ var Menus = class {
         this._active = null;
         this._menu = null;
         if (this._pill) this._pill.opacity = 0;
-    }
-
-    _clicked(row) {
-        const menu = this._menuOf(row);
-        if (!menu) return;
-        const [x, y] = row.get_transformed_position();
-        const [w, h] = row.get_transformed_size();
-        const [px, py] = global.get_pointer();
-        const over = px >= x && px <= x + w && py >= y && py <= y + h;
-        this._sway.kick(menu.actor, { x: over ? px : x + w / 2, y: y + h / 2, amplitude: 5 });
     }
 
     // ---- clear of the floating bar and dock ----

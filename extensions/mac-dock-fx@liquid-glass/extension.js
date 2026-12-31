@@ -3,7 +3,8 @@
 // One frame-clock ticker drives all of it and stops when nothing moves. disable() undoes everything.
 //
 //   spring.js, maths.js, ticker.js   the motion core (tested headless)
-//   sway.js                          shader sway of the glass (needs the patched Blur Cinnamon)
+//   sway.js                          shader sway of the glass (needs the patched Blur Cinnamon), and
+//                                    the ripples, which only the Ministry of Truth has
 //   dock.js, topbar.js, menus.js     the three surfaces
 const AppletManager = imports.ui.appletManager;
 const Clutter = imports.gi.Clutter;
@@ -18,7 +19,7 @@ const MessageTray = imports.ui.messageTray;
 const ModalDialog = imports.ui.modalDialog;
 const OsdWindow = imports.ui.osdWindow;
 const { Ticker } = require('./ticker');
-const { Sway } = require('./sway');
+const { Sway, isWater } = require('./sway');
 const { Spring, tween } = require('./spring');
 const { Dock } = require('./dock');
 const { TopBar } = require('./topbar');
@@ -29,9 +30,7 @@ const DOCK_CONFIG = '/cinnamon/spices/centered-cinnamon-dock@mostlynick3/centere
 let ticker = null, sway = null, dock = null, topBar = null, menus = null;
 let originalTooltipShow = null;
 let originalDialogOpen = null;
-let dialogHovers = new Map();   // open dialog -> undo
-let hoveredCard = null, dropCardHover = null;   // the banner that answers the pointer
-let glassSignalId = 0;          // "the pointer entered one of our own windows"
+let glassSignalId = 0;          // what the Ministry of Truth says about the pointer over it
 let originalOsdShow = null;
 let droppable = new Map();   // desklet -> [draggable, signal id]
 let deskletIds = 0;
@@ -64,7 +63,10 @@ function enable() {
     const settings = dockSettings();
     ticker = new Ticker();
     global.lgBusy = () => !!(ticker && ticker.busy);   // Blur Cinnamon postpones its gc() while true
-    sway = new Sway(ticker, undefined, motionOn);
+    // the glass stands still if either of the two switches says "no animations"
+    const iface = new Gio.Settings({ schema_id: 'org.cinnamon.desktop.interface' });
+    sway = new Sway(ticker, undefined, () => motionOn() && iface.get_boolean('enable-animations'));
+    global.lgRipple = (actor, how, x, y) => sway.ripple(actor, how, x, y);   // for the widget cards
     dock = new Dock(ticker, sway);
     topBar = new TopBar(ticker, sway, { gap: settings.top.lgGap ?? 6, floating: settings.top.lgFloating !== false });
 
@@ -83,7 +85,7 @@ function enable() {
     patchEndSessionDialog();
     patchDialogs();
     patchOsd(() => dockOnScreen() ? dockRest() : null);
-    watchGlassWindows();
+    watchMinistry();
     if (DEBUG) startFrameStats();
     topBar.onChildrenChanged = patchMenuApplet;
     dock.onAttached = patchMenuApplet;
@@ -111,6 +113,7 @@ function disable() {
     sway.disable();
     ticker.stop();
     delete global.lgBusy;
+    delete global.lgRipple;
     ticker = sway = dock = topBar = menus = null;
 }
 
@@ -153,71 +156,45 @@ function unpatchOsd() {
     for (const osd of Main.osdWindowManager?._osdWindows || []) osd.margin_bottom = 0;
 }
 
-// Our own windows that are glass (the Ministry of Truth) get their pointer events from X, not from
-// the shell, so the app says when the pointer comes in and the glass under it answers.
-function watchGlassWindows() {
-    glassSignalId = Gio.DBus.session.signal_subscribe(null, 'org.liquidglass.Glass', 'PointerEntered',
-        '/org/liquidglass/Glass', null, Gio.DBusSignalFlags.NONE, () => {
-            try { touchWindowUnderPointer(); } catch (e) { global.logError('mac-dock-fx: window glass: ' + e); }
+// The windows of the Ministry of Truth get their pointer events from X, not from the shell. So the app says
+// when the pointer comes in (PointerEntered), and where it is pressed or a question is sent (Touched: how,
+// x, y in pixels of the screen), and the glass under it answers.
+function watchMinistry() {
+    glassSignalId = Gio.DBus.session.signal_subscribe(null, 'org.liquidglass.Glass', null,
+        '/org/liquidglass/Glass', null, Gio.DBusSignalFlags.NONE, (connection, sender, path, iface, name, args) => {
+            try {
+                if (name === 'PointerEntered') rippleMinistry('enter', ...global.get_pointer());
+                else if (name === 'Touched') rippleMinistry(...args.deep_unpack());
+            } catch (e) {
+                global.logError('mac-dock-fx: window glass: ' + e);
+            }
         });
 }
 
-function touchWindowUnderPointer() {
-    const [x, y] = global.get_pointer();
-    for (const actor of global.get_window_actors().reverse()) {   // topmost first
+function rippleMinistry(how, x, y) {
+    // X gave the app this event, so nothing lies over its window there
+    const at = global.get_window_actors().reverse().find(actor => {
+        if (!actor.visible || !isWater(actor)) return false;
         const rect = actor.meta_window.get_frame_rect();
-        if (x < rect.x || x >= rect.x + rect.width || y < rect.y || y >= rect.y + rect.height) continue;
-        if (!actor._lgViewport) return;                          // something else is on top
-        // GTK reports one visit twice when the pointer lands on a field (the window, then the
-        // field): one ripple per visit
-        const now = GLib.get_monotonic_time() / 1e6, before = actor._lgEntered || 0;
-        actor._lgEntered = now;
-        if (now - before < 0.8) return;
-        // pushed inwards from the nearest edge, which is where it came in
-        const edges = [[x - rect.x, 1, 0], [rect.x + rect.width - x, -1, 0],
-                       [y - rect.y, 0, 1], [rect.y + rect.height - y, 0, -1]];
-        const [, dx, dy] = edges.sort((a, b) => a[0] - b[0])[0];
-        sway.kick(actor, { x, y, amplitude: 4, bendX: 50 * dx, bendY: 50 * dy });
-        return;
-    }
+        return x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height;
+    });
+    if (at) sway.ripple(at, how, x, y);
 }
 
-// Dialogs (power, confirm, run, password) ripple once as they open, and answer the pointer
+// The glass of a dialog (power, confirm, run, password) gives a little as it opens
 function patchDialogs() {
     originalDialogOpen = ModalDialog.ModalDialog.prototype.open;
     const original = originalDialogOpen;
     ModalDialog.ModalDialog.prototype.open = function (...args) {
         const opened = original.apply(this, args);
-        if (opened && sway) {
-            sway.kick(this, { amplitude: 7, bendY: 120 });
-            try { hoverDialog(this); } catch (e) { global.logError('mac-dock-fx: dialog hover: ' + e); }
-        }
+        if (opened && sway) sway.kick(this, { bendY: 90 });
         return opened;
     };
-}
-
-function hoverDialog(dialog) {
-    const card = dialog.dialogLayout?._dialog;
-    if (!card || dialogHovers.has(dialog)) return;
-    const reactive = card.reactive;
-    card.reactive = true;       // or the gaps between its buttons would not count as the card
-    const stop = sway.hover(card);
-    const ids = [];
-    const undo = alive => {
-        dialogHovers.delete(dialog);
-        if (!alive) return;
-        for (const id of ids) dialog.disconnect(id);
-        stop();
-        card.reactive = reactive;
-    };
-    ids.push(dialog.connect('closed', () => undo(true)), dialog.connect('destroy', () => undo(false)));
-    dialogHovers.set(dialog, undo);
 }
 
 function unpatchDialogs() {
     if (originalDialogOpen) ModalDialog.ModalDialog.prototype.open = originalDialogOpen;
     originalDialogOpen = null;
-    for (const undo of [...dialogHovers.values()]) undo(true);
 }
 
 // A desklet dropped after a drag lands with a sway. Desklets load after extensions.
@@ -227,7 +204,7 @@ function watchDesklets() {
         for (const { desklet } of DeskletManager.definitions || []) {
             if (!desklet || droppable.has(desklet) || !desklet._draggable) continue;
             const id = desklet._draggable.connect('drag-end',
-                () => sway.kick(desklet.actor, { amplitude: 5, bendY: 110 }));
+                () => sway.kick(desklet.actor, { bendY: 90 }));
             const gone = desklet.actor.connect('destroy', () => droppable.delete(desklet));
             droppable.set(desklet, [desklet._draggable, id, gone]);
         }
@@ -404,16 +381,14 @@ function patchNotifications() {
         let fresh = bin.opacity === 0 && !(bannerJob && bannerJob.arriving === this._notification);
         bin.set_pivot_point(1.0, 0.0);
         const card = this._notification && this._notification.actor;
-        hoverCard(card);
         // next frame: by then Blur Cinnamon has put its glass behind the card
         if (fresh && sway && card) Meta.later_add(Meta.LaterType.BEFORE_REDRAW, () => {
-            if (sway && bin.child === card) sway.kick(card, { amplitude: 5, bendY: 90 });
+            if (sway && bin.child === card) sway.kick(card, { bendY: 70 });
             return false;
         });
         arriveBanner(this, fresh);
     };
     tray._hideNotification = function() {
-        hoverCard(null);
         let bin = this._notificationBin;
         let leaving = null;
         bin.ease = function(params) { leaving = params; };   // caught here, animated below
@@ -427,16 +402,7 @@ function patchNotifications() {
     trayPatched = tray;
 }
 
-// the banner on screen answers the pointer
-function hoverCard(card) {
-    if (card === hoveredCard) return;
-    if (dropCardHover) dropCardHover();
-    hoveredCard = card || null;
-    dropCardHover = card && sway ? sway.hover(card) : null;
-}
-
 function unpatchNotifications() {
-    hoverCard(null);
     if (!trayPatched) return;
     const tray = trayPatched;
     trayPatched = null;

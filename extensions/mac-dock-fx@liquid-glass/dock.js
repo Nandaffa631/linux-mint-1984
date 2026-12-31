@@ -1,6 +1,6 @@
-// The dock: one wave of magnification that follows the pointer on critically damped springs, press
-// with a ripple in the glass, launch hop, sharp icons and running-app dots. Only visual transforms of
-// the window-list icons, never their layout.
+// The dock: one wave of magnification that follows the pointer on critically damped springs, a press
+// that the glass gives way to, launch hop, sharp icons and running-app dots. Only visual transforms of the
+// window-list icons, never their layout.
 const AppletManager = imports.ui.appletManager;
 const Clutter = imports.gi.Clutter;
 const GLib = imports.gi.GLib;
@@ -203,7 +203,7 @@ var Dock = class {
     _stripPress(event) {
         const item = this._itemAtX(event.get_coords()[0]);
         if (!item) return Clutter.EVENT_PROPAGATE;
-        this._press(item, event);
+        this._press(item);
         this._stripItem = item;
         item._delegate.onAppButtonPress(item, event);
         return Clutter.EVENT_STOP;
@@ -308,19 +308,18 @@ var Dock = class {
         const type = event.type();
         if (type === Clutter.EventType.BUTTON_PRESS) {
             const item = this._itemAt(event.get_source());
-            if (item) this._press(item, event);
+            if (item) this._press(item);
         } else if (type === Clutter.EventType.BUTTON_RELEASE) {
             this._release();
         }
         return Clutter.EVENT_PROPAGATE;
     }
 
-    _press(item, event) {
+    _press(item) {
         this._pressed = item;
         this._stripItem = null;
         this._state(item).press.to(PRESS_SCALE);
-        const [x, y] = event.get_coords();
-        this._sway.kick(this.applet.panel.actor, { x, y, amplitude: 4, bendY: 40, hang: [0, -1] });
+        this._sway.kick(this.applet.panel.actor, { bendY: 40, hang: [0, -1] });
         this._wake();
     }
 
@@ -365,8 +364,6 @@ var Dock = class {
             px >= wx - w && px <= wx + pw + w &&
             py >= wy - h * (MAX_SCALE - 1) - 6 && py <= bottom;
         const entered = inside && !this._hovering;
-        if (entered)
-            this._sway.kick(dock, { x: px, y: py, amplitude: 4, bendY: -50, hang: [0, -1] });
 
         let busy = moving && dock.opacity > 0;
         // an icon added a moment ago has no size yet: it takes no part in the wave

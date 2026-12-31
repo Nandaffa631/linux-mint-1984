@@ -251,11 +251,12 @@ for (const y of [733, 766]) {
 // a click at the edge belongs to the icon above it
 w = World(); w.run(0.3, to(605, 767)); w.run(0.5); w.log.length = 0; w.button(true); w.run(0.1); w.button(false); w.run(0.3);
 ok(w.log.join() === 'activate ' + w.under(), 'a click at the edge: ' + w.log.join());
+ok(w.kicks === 1, `the glass gives way to the press and not to the pointer: ${w.kicks} kicks`);
 
 // coming up over a maximised window: one movement, no beating icons
 w = World({maximized: true, up: false}); w.cd.lgWake(); r = watch(w); w.kicks = 0;
 w.run(0.05, to(600, 767)); w.cd.lgWake(); w.run(1.5);
-ok(r.flips === 0 && w.kicks === 1 && w.big() !== '-' && w.dock.y === 708, `the rise: ${r.flips} flips, ${w.kicks} kicks, ${w.big()}, y ${w.dock.y}`);
+ok(r.flips === 0 && w.kicks === 0 && w.big() !== '-' && w.dock.y === 708, `the rise: ${r.flips} flips, ${w.kicks} kicks, ${w.big()}, y ${w.dock.y}`);
 // resting anywhere on the dock or in its float keeps it
 for (const y of [740, 757, 758, 760, 762, 767]) {
     w = World({maximized: true}); w.cd.lgWake(); w.run(0.3, to(605, y));

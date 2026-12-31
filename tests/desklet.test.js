@@ -1,4 +1,4 @@
-// The widget cards without a shell: visibility and motion. Run: cjs tests/desklet.test.js
+// The widget cards without a shell: visibility, motion and touch. Run: cjs tests/desklet.test.js
 const GLib = imports.gi.GLib;
 const System = imports.system;
 const ROOT = GLib.path_get_dirname(GLib.path_get_dirname(System.programPath));
@@ -83,6 +83,35 @@ test('cards move below the bar together, and only as far as needed', () => {
     check(Cards.topShift([40, 168, 40, 264], 58) === 18, 'by what the highest is missing');
     check(Cards.topShift([58, 200], 58) === 0 && Cards.topShift([300], 58) === 0, 'already clear');
     check(Cards.topShift([], 58) === 0, 'no cards');
+});
+
+test('a card tells the glass where the pointer goes in and presses, once each', () => {
+    const file = ROOT + '/desklets/glass-widgets@liquid-glass/desklet.js';
+    const source = imports.byteArray.toString(GLib.file_get_contents(file)[1]);
+    const Clutter = {
+        EventType: { BUTTON_PRESS: 1, BUTTON_RELEASE: 2 }, EVENT_PROPAGATE: false,
+        Timeline: class { set_repeat_count() {} connect() {} start() {} stop() {} },
+    };
+    const shell = { gi: { GLib, Clutter, St: {}, Gio: {}, CinnamonDesktop: {} }, misc: { util: {} },
+                    ui: { desklet: { Desklet: class {} }, main: {}, settings: {} } };
+    const touched = [], desktop = { get_pointer: () => [70, 80, 0], lgRipple: (...a) => touched.push(a.slice(0, 4)) };
+    const GlassWidgets = new Function('imports', 'require', 'global', source + '; return GlassWidgets;')(
+        shell, name => name === './cards' ? Cards : name === './glassEye' ? E : {}, desktop);
+    const handlers = {}, card = Object.create(GlassWidgets.prototype);
+    card.actor = { hover: false, connect: (name, fn) => { handlers[name] = fn; }, set_pivot_point() {}, set_scale() {} };
+    card.setupMotion();
+    const hover = on => { card.actor.hover = on; handlers['notify::hover'](); };
+    const button = (type, n = 1) => handlers['captured-event'](card.actor, { type: () => type, get_button: () => n });
+    hover(true);
+    check(button(1) === false && button(2) === false, 'the click goes on to the card');
+    button(1, 3);                                   // the right button opens the menu
+    hover(false);
+    check(touched.map(t => t[1]).join() === 'enter,press', touched.map(t => t[1]).join());
+    check(touched.every(t => t[0] === card.actor && t[2] === 70 && t[3] === 80), 'at the pointer');
+    delete desktop.lgRipple;                         // Mac Dock FX is switched off
+    hover(true);
+    button(1);
+    check(touched.length === 2, 'and nothing breaks without it');
 });
 
 print(`${count - failed}/${count} passed`);

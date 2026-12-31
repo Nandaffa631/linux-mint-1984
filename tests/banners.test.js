@@ -152,7 +152,7 @@ const Clutter = { EVENT_PROPAGATE: false, PickMode: { REACTIVE: 1 } };
 const St = { Side: { TOP: 0, RIGHT: 1, BOTTOM: 2, LEFT: 3 } };
 const fakeGLib = { get_monotonic_time: () => clock * 1e6, source_remove: id => removedSources.push(id) };
 let kicks = [];
-const sway = { kick: a => kicks.push(a), hover: () => () => {} };
+const sway = { kick: (actor, how) => kicks.push(how) };
 
 const cut = (from, to) => {
     const i = src.indexOf(from), j = to ? src.indexOf(to, i) : src.length;
@@ -162,7 +162,6 @@ const cut = (from, to) => {
 const code = cut('// ---- notification banners', '// ---- main menu opens') + cut('// ---- panel tooltips ----');
 const fx = new Function('Main', 'Meta', 'MessageTray', 'Tooltips', 'Clutter', 'St', 'GLib', 'global', 'Spring', 'tween', `
     let ticker = null, sway = null, topBar = null, trayPatched = null, originalTooltipShow = null;
-    let hoveredCard = null, dropCardHover = null;
     ${code}
     return {
         set(t, s) { ticker = t; sway = s; },
@@ -205,7 +204,7 @@ ok(tray._notificationState === State.SHOWING && !log.length, 'not shown before i
 run(1000 / 60);
 ok(atRest() && count('shown a') === 1 && tray._notificationState === State.SHOWN, 'arrives, completes once');
 ok(idle(), 'nothing ticks afterwards');
-ok(kicks.length === 1, 'one kick of the glass');
+ok(kicks.length === 1 && Object.keys(kicks[0]).join() === 'bendY' && kicks[0].bendY <= 90, 'one gentle bend of the glass');
 ok(regions.length === 1 && regions[0][0] === bin && Object.keys(regions[0][1]).length === 0,
     'the input region is asked for once, where the banner rests');
 

@@ -205,10 +205,17 @@ class GlassWidgets extends Desklet.Desklet {
             },
             now: () => GLib.get_monotonic_time() / 1e6,
         });
-        this.actor.connect('notify::hover', () => this.motion.hover(this.actor.hover));
+        // the Ministry of Truth's card is water: Mac Dock FX ripples its glass at the pointer, and no other's
+        let ripple = how => { if (global.lgRipple) global.lgRipple(this.actor, how, ...global.get_pointer()); };
+        this.actor.connect('notify::hover', () => {
+            this.motion.hover(this.actor.hover);
+            if (this.actor.hover) ripple('enter');
+        });
         this.actor.connect('captured-event', (actor, event) => {
-            if (event.type() === Clutter.EventType.BUTTON_PRESS && event.get_button() === 1) this.motion.press(true);
-            else if (event.type() === Clutter.EventType.BUTTON_RELEASE) this.motion.press(false);
+            if (event.type() === Clutter.EventType.BUTTON_PRESS && event.get_button() === 1) {
+                this.motion.press(true);
+                ripple('press');
+            } else if (event.type() === Clutter.EventType.BUTTON_RELEASE) this.motion.press(false);
             return Clutter.EVENT_PROPAGATE;
         });
         // while the drag code holds the pointer, the release reaches the actor only this way
@@ -307,7 +314,7 @@ class GlassWidgets extends Desklet.Desklet {
 
         this.busy = false;
         this.eye = new Host.Eye({
-            E, area, brain: {lashes: true, blinkChance: 0.69}, pop: {}, calm: true,
+            E, area, brain: {lashes: true, blinkChance: 0.69}, pop: {},
             sense: () => ({hovered: btn.hover, busy: this.busy}),
             shown: () => this.seen !== false,
         });
