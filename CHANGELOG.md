@@ -9,7 +9,7 @@
 - The Liquid Glass sliders in the settings of Blur Cinnamon no longer do anything. Use the Liquid Glass panel.
 - Live wallpapers: the glass shows the same moment as the wallpaper beside it, in every frame. Before, it followed only a few times a second, so a searchlight inside a widget trailed the one outside. This needs more of the processor; the README has the numbers.
 - Day and night, a change of wallpaper, pausing and going back to a still picture look the same through the glass as next to it.
-- Only the widget of the Ministry of Truth ripples now, where the pointer goes in and where you press. Everything else bends a little when it opens, is pressed or the pointer comes in, without a ripple.
+- Only the widget of the Ministry of Truth ripples now, where the pointer goes in and where you press. Everything else bends a little when it opens, is pressed or the pointer comes in, without a ripple. The dock bends only when pressed: its icons already rise to the pointer.
 - Each glass surface is drawn in one pass instead of four.
 - The eye in the menu button, the one on the Ministry of Truth card and the live wallpaper's eye draw in the same frames while the pointer is far from them, 30 times a second. Near the pointer the first two still move at 60.
 - White and black text on the glass keeps a contrast of 4.5:1 or better over white, black, grey and orange, in every setting of the panel. Over a strong red or magenta in dark mode it can fall to about 3:1.

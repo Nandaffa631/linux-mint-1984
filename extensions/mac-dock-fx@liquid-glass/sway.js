@@ -88,7 +88,7 @@ var Sway = class {
         if (!rect) return null;                          // no glass here (blur off): nothing to move
         let state = this._surfaces.get(viewport);
         if (!state) {
-            state = { bx: new Spring('sway', 0, 0.05), by: new Spring('sway', 0, 0.05), waves: [null, null], hang: [0, 1] };
+            state = { bx: new Spring('sway', 0, 0.2), by: new Spring('sway', 0, 0.2), waves: [null, null], hang: [0, 1] };
             state.destroyId = viewport.connect('destroy', () => {
                 this._surfaces.delete(viewport);
                 this._ticker.remove(state);

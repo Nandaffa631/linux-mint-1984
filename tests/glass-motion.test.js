@@ -373,6 +373,18 @@ test('many quick presses: the newest always shows, and the water comes to rest',
     check(glass.resets === 1, 'not back to exactly zero');
 });
 
+test('the dock is not pushed by the pointer, everything else is', () => {
+    const text = imports.byteArray.toString(GLib.file_get_contents(ROOT + '/extensions/mac-dock-fx@liquid-glass/extension.js')[1]);
+    const code = text.slice(text.indexOf('function pushGlass'), text.indexOf('// The glass of a dialog'));
+    const pushed = [], own = {}, other = {}, sway = { push: (...a) => pushed.push(a) };
+    const load = dock => new Function('dock', 'sway', code + 'return pushGlass;')(dock, sway);
+    load({ applet: { panel: { actor: { _lgViewport: own } } } })(own, 100, 0);
+    check(pushed.length === 0, 'the dock bends');
+    load({ applet: { panel: { actor: { _lgViewport: own } } } })(other, 100, 0);
+    load({ applet: null })(other, 0, 100);
+    check(pushed.length === 2 && pushed[1].slice(1).join() === '0,100', 'the others do not');
+});
+
 test('an unknown kind of touch is ignored', () => {
     const { env, sway, glass } = bench(MINISTRY);
     sway.ripple(glass.actor, 'kiss', 150, 250);

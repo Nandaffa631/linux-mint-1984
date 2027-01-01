@@ -12,6 +12,7 @@
 const LOOK_MS = 83;
 const IDLE_MS = 5000;
 const MAX_FRAME = 1 / 30, MAX_STEP = 1 / 240;
+const EDGE = 12;                 // px, the widest gap between the top of the screen and the bar
 
 // x and y trail the pointer a little, like something thick; coming and going are calm
 // How hard the pointer pushes the glass it goes into: a part of its own speed, px/s, within limits
@@ -115,10 +116,13 @@ var Touch = class {
          this._leave(before);
       if (!glass)
          return !!before;
-      if (before !== this._here)
-         this._push(glass.owner, x - sx, y - sy, since);
       let drop = this._drops.get(glass.effect);
-      const px = x - glass.rect[0], py = y - glass.rect[1];
+      const [left, top, wide, high] = glass.rect, px = x - left, py = y - top;
+      // Glass that opened under the pointer was not entered. And along an edge, out and in again is one
+      // visit, or a hand that trembles there would keep the glass shaking.
+      const under = !before && sx >= left && sx < left + wide && sy >= top && sy < top + high;
+      if (before !== this._here && !under && !(drop && drop.on.x > 0.02))
+         this._push(glass.owner, x - sx, y - sy, since);
       if (!drop) {
          drop = { owner: glass.owner, x: new Spring(FOLLOW, 0.05), y: new Spring(FOLLOW, 0.05), on: new Spring(COME, 0.002),
                   press: new Spring(PRESS, 0.002) };
@@ -133,7 +137,7 @@ var Touch = class {
       return true;
    }
 
-   // Only a pointer that came in pushes, not glass that opened under it (then nothing was seen before: NaN)
+   // dx, dy: from the last place to this one; not numbers when there was none
    _push(owner, dx, dy, since) {
       const way = Math.hypot(dx, dy);
       if (!(way > 0)) return;
@@ -244,7 +248,9 @@ var shellEnv = function ({ surfaces, motion, push }) {
          let found = null, foundUnder = true, top;       // the best so far, and is it under the windows
          for (const [effect, viewport] of surfaces()) {
             const rect = rectOf(viewport);
-            if (!rect || x < rect[0] || x >= rect[0] + rect[2] || y < rect[1] || y >= rect[1] + rect[3]) continue;
+            if (!rect || x < rect[0] || x >= rect[0] + rect[2] || y >= rect[1] + rect[3]) continue;
+            // a pointer thrown to the top stops in the gap above the floating bar: that is the bar too
+            if (y < (rect[1] <= EDGE ? 0 : rect[1])) continue;
             // widgets lie under every window, a glass window under those above it, the rest on top
             const widget = global.desklet_container.contains(viewport);
             const window = !widget && global.window_group.contains(viewport);

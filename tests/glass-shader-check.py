@@ -4,7 +4,8 @@
 #   - with the sway, a spent ripple and a pointer that has gone at zero it is still, pixel for pixel
 #   - a clear flat slab with every light off shows what is behind it, unchanged
 #   - each slider of the look changes the picture, and never makes a hole or a broken pixel
-#   - text on it reaches 4.5:1 for every look and whatever is behind it
+#   - what is behind it is never turned over under the pointer
+#   - text on it reaches 4.5:1 for every look over white, black, orange and grey
 # Run: python3 -I tests/glass-shader-check.py
 import importlib.util, os, random, sys
 from PIL import Image, ImageChops
@@ -108,6 +109,21 @@ for key in KEYS:
     changed = differing(low, high)
     opaque = not any(count(picture(image).getchannel('A'), mask('card', .5), lambda v: v != 255) for image in (low, high))
     report(changed > 1500 and opaque, f'{key} from 0 to 1 changes {changed} px')
+
+# ---- under the pointer --------------------------------------------------------------------------
+# dark on the left, bright on the right: however large the drop makes it, it must not show them swapped
+half = gl.texture(W, H, bytes(b for y in range(H) for x in range(W) for b in ((230,) * 3 if x >= 179 else (20,) * 3) + (255,)))
+looks = dict(PRESETS) | {f'{name}, {key} {value}': PRESETS[name] | {key: float(value)}
+                         for name in PRESETS for key in ('touch', 'dispersion', 'refraction', 'depth') for value in (0, 1)}
+swapped = []
+for name, look in looks.items():
+    for press in (0, 1):
+        image = picture(draw(half, card, look, legible=0.0, touch_x=151, touch_y=98, touch_on=1, touch_press=press)).convert('RGB')
+        for band, colour in zip(image.split(), ('red', 'green', 'blue')):
+            left, right = (sum(band.crop((x, 112, x + 8, 124)).getdata()) for x in (168, 183))
+            if right < left + 96:
+                swapped.append(f'{name}{", pressed" if press else ""}: {colour}')
+report(not swapped, f'nothing is turned over under the pointer in {len(looks)} looks' + ''.join('\n       ' + s for s in swapped[:12]))
 
 # ---- legibility --------------------------------------------------------------------------------
 def linear(c):

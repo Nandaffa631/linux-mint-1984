@@ -39,19 +39,24 @@ function ok(cond, what) {
     const workspace = {};
     const win = more => ({ contains: () => false, meta_window: { minimized: false, get_window_type: () => 0, located_on_workspace: w => w === workspace,
         showing_on_its_workspace: () => true, get_frame_rect: () => ({ x: 0, y: 0, width: 1366, height: 768 }), ...more } });
-    let windows = [];
+    let windows = [], glass = null;
     const card = { _blurCinnamonVisibleRect: [25, 68, 302, 107], mapped: true, opacity: 255, get_parent: () => null };
     const { shellEnv } = new Function('imports', 'global', read('touch.js') + '\nreturn { shellEnv };')(
         { gi: { GLib: {}, Clutter: {}, Meta: { WindowType: { DESKTOP: 1 } } }, ui: { main: { deskletContainer: { isModal: false } } } },
         { desklet_container: { contains: a => a === card }, window_group: { contains: () => false }, get_window_actors: () => windows,
             workspace_manager: { get_active_workspace: () => workspace } });
-    const env = shellEnv({ surfaces: () => [[{}, card]] });
+    const env = shellEnv({ surfaces: () => [[{}, glass || card]] });
     const answers = (what, yes, ...list) => { windows = list; ok(!!env.glassAt(100, 100) === yes, what); };
     answers('a widget answers on the bare desktop', true, win({ get_window_type: () => 1 }));
     answers('not under a window', false, win({}));
     answers('but when that window is minimized', true, win({ minimized: true }));
     answers('or on another workspace', true, win({ located_on_workspace: () => false }));
     answers('or put away by "show desktop", which does not minimize it', true, win({ showing_on_its_workspace: () => false }));
+    // the top bar floats 6 px below the edge of the screen
+    glass = { ...card, _blurCinnamonVisibleRect: [557, 6, 252, 34] };
+    ok(env.glassAt(600, 0) && env.glassAt(600, 39) && !env.glassAt(600, 40) && !env.glassAt(500, 0), 'the gap above the bar is the bar');
+    glass = { ...card, _blurCinnamonVisibleRect: [25, 68, 302, 107] };
+    ok(!env.glassAt(100, 0) && !env.glassAt(100, 67), 'but a widget ends where it ends');
 }
 
 // ---- touch.js ----------------------------------------------------------------------------------
@@ -176,11 +181,23 @@ const last = g => g.sets[g.sets.length - 1];
     w.run(0.2);
     ok(menu.resets === 1 && w.touch.drops === 0 && !w.running, 'reused glass does not keep the old swell');
     w.pushes.length = 0;
-    w.touch._seen = [NaN, NaN, false];
     w.add(100, 100, 100, 100); w.run(0.2);
+    w.ptr = [151, 150, false]; w.run(0.2);
     ok(w.touch.drops === 1 && !w.pushes.length, 'glass that opens under the pointer is not pushed by it');
+    w.ptr = [400, 150, false]; w.run(1.5);
+    w.ptr = [190, 150, false]; w.run(0.2);
+    ok(w.pushes.length === 1, 'but the next time the pointer comes in it is');
     w.ptr = [610, 10, false]; w.run(0.1);
     ok(last(menu)[0] === 10 && last(menu)[2] < 1, 'and rises anew where the pointer comes in');
+}
+{
+    const w = World(), bar = w.add(0, 0, 300, 40);
+    w.ptr = [100, 41, false]; w.run(1);
+    w.run(3, 1 / 60, () => { w.ptr = [100, 39 + 2 * (Math.floor(w.t * 16) % 2), false]; });
+    ok(w.pushes.length === 1, `a hand that trembles at the edge pushes once, not ${w.pushes.length} times`);
+    w.ptr = [100, 200, false]; w.run(1.5);
+    w.ptr = [100, 20, false]; w.run(0.2);
+    ok(w.pushes.length === 2 && w.touch.drops === 1, 'and a real second visit counts');
 }
 {
     const w = World(), card = w.add(0, 0, 200, 200);

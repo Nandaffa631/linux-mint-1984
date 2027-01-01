@@ -66,7 +66,7 @@ function enable() {
     const iface = new Gio.Settings({ schema_id: 'org.cinnamon.desktop.interface' });
     sway = new Sway(ticker, undefined, () => motionOn() && iface.get_boolean('enable-animations'));
     global.lgRipple = (actor, how, x, y) => sway.ripple(actor, how, x, y);   // for the widget cards
-    global.lgPush = (viewport, vx, vy) => sway.push(viewport, vx, vy);       // for Blur Cinnamon's touch.js
+    global.lgPush = pushGlass;                                               // for Blur Cinnamon's touch.js
     dock = new Dock(ticker, sway);
     topBar = new TopBar(ticker, sway, { gap: settings.top.lgGap ?? 6, floating: settings.top.lgFloating !== false });
 
@@ -152,6 +152,12 @@ function unpatchOsd() {
     OsdWindow.OsdWindow.prototype.show = originalOsdShow;
     originalOsdShow = null;
     for (const osd of Main.osdWindowManager?._osdWindows || []) osd.margin_bottom = 0;
+}
+
+// The pointer went into a glass surface. Not for the dock: its icons already rise to the pointer.
+function pushGlass(viewport, vx, vy) {
+    if (dock.applet && dock.applet.panel.actor._lgViewport === viewport) return;
+    sway.push(viewport, vx, vy);
 }
 
 // The glass of a dialog (power, confirm, run, password) gives a little as it opens
