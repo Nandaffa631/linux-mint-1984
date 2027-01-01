@@ -1,6 +1,6 @@
 # Linux Mint 1984: inventory
 
-Components, versions, sources and licences as of 2026-12-27. Versions of this project's parts come from the repository; versions of third-party parts are the ones on the reference machine.
+Components, versions, sources and licences as of 2027-01-01. Versions of this project's parts come from the repository; versions of third-party parts are the ones on the reference machine.
 
 Reference machine: Linux Mint 22.3, Cinnamon 6.6.9, X11, AMD RX 580, 1366x768 screen. Install and removal are described in [README.md](README.md). File names under `extensions/` and the `@liquid-glass` UUIDs keep the project's earlier name.
 
@@ -8,14 +8,14 @@ Reference machine: Linux Mint 22.3, Cinnamon 6.6.9, X11, AMD RX 580, 1366x768 sc
 
 | Name | Version | In the repository | Installed to |
 |---|---|---|---|
-| Big Brother Eye (extension) | 1.3 | `extensions/big-brother-eye@liquid-glass` | `~/.local/share/cinnamon/extensions/` |
+| Big Brother Eye (extension) | 1.4 | `extensions/big-brother-eye@liquid-glass` | `~/.local/share/cinnamon/extensions/` |
 | Glass Motion (extension) | 1.3 | `extensions/glass-motion@liquid-glass` | same |
 | Glass Session (extension) | 1.0 | `extensions/glass-session@liquid-glass` | same |
-| Glass Wallpaper (extension) | 1.1 | `extensions/glass-wallpaper@liquid-glass` | same |
-| Mac Dock FX (extension) | 1.14 | `extensions/mac-dock-fx@liquid-glass` | same |
+| Glass Wallpaper (extension) | 1.2 | `extensions/glass-wallpaper@liquid-glass` | same |
+| Mac Dock FX (extension) | 1.15 | `extensions/mac-dock-fx@liquid-glass` | same |
 | Windows Keys (extension) | 1.0 | `extensions/windows-keys@liquid-glass` | same |
-| Control Center (applet) | 1.1 | `applets/control-center@liquid-glass` | `~/.local/share/cinnamon/applets/` |
-| Glass Widgets (desklet) | 1.4 | `desklets/glass-widgets@liquid-glass` | `~/.local/share/cinnamon/desklets/` |
+| Control Center (applet) | 1.2 | `applets/control-center@liquid-glass` | `~/.local/share/cinnamon/applets/` |
+| Glass Widgets (desklet) | 1.5 | `desklets/glass-widgets@liquid-glass` | `~/.local/share/cinnamon/desklets/` |
 | Liquid Glass panel | | `apps/glass-control` | `~/.local/bin`; the look is in `~/.config/liquid-glass/look.json` |
 | Widgets app | | `apps/glass-widgets-editor` | `~/.local/bin`, `~/.local/share/glass-widgets/` |
 | Ministry of Truth | | `apps/ministry-of-truth` | `~/.local/bin` |
