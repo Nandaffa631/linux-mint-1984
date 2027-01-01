@@ -12,6 +12,8 @@ The project was first called Liquid Glass for Linux Mint Cinnamon. File names un
 
 ![The wallpaper picker](docs/images/wallpapers.png)
 
+These three pictures are from 1984.2. Since 1984.3 the glass is clearer and bends what is behind it, see [Appearance](#appearance).
+
 ![The moods of the menu eye](docs/eye-sheet.png)
 
 ## Requirements
@@ -158,6 +160,10 @@ The same presets work from a terminal:
 ```bash
 glass-preset 1984 | marble | bubble | water | frosted | original | status
 ```
+
+![The five presets](docs/images/presets.png)
+
+The five presets on one widget over the Searchlights wallpaper, drawn by the shader of the glass itself (`tests/glass-look.py`).
 
 `1984` is the default, `marble` the clearest and thickest, `bubble` thin with soap colours, `water` bends the most, `frosted` is milky. `original` returns the values from before the first switch. `liquid` and `classic` from earlier versions still work and mean `water` and `frosted`.
 

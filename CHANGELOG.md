@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1984.3 (2027-01-01)
 
 - The glass is new. It is clear now, like a marble: it magnifies what is behind it, folds the picture over at its edge and splits the colours there, and the light it gathers comes out at the far corner with an orange and a blue side. Before, a widget was a grey slab with a thin lens around it.
 - The glass is reactive. It swells under the pointer, sinks when pressed, its light leans after the pointer, and a bright spot passing behind it lights it up.

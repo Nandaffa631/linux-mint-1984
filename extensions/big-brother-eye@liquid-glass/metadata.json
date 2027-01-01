@@ -2,7 +2,7 @@
     "uuid": "big-brother-eye@liquid-glass",
     "name": "Big Brother Eye",
     "description": "Animates the eye on the menu button (after Orwell's 1984): the pupil follows the pointer anywhere on screen, it blinks, sweeps like a surveillance camera when you stop moving and blinks once before looking back. Hovering narrows it; clicking the menu button gives a Bill Cipher-style enraged glare (red eye, slit pupil, heavy brow) that holds while the menu is open. While GameMode is on it becomes a bored, half-lidded eye with more blinks and a slow left-right glance every 30 s, and snaps back when the menu opens or the pointer really moves. The tooltip is a glass capsule that eases in and out. Written for this machine by liquid-glass-project.",
-    "version": "1.3",
+    "version": "1.4",
     "cinnamon-version": [
         "6.4",
         "6.6"
