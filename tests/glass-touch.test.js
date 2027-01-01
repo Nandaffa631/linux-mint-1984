@@ -245,6 +245,17 @@ function Shell() {
     return s;
 }
 {
+    const { R, actor } = Shell();
+    R.set_look(Object.fromEntries(new Function('imports', read('live.js') + '\nreturn KEYS;')({ gi: {}, byteArray: {} }).map(k => [k, 0.5])));
+    const fresh = new R.RefractionEffect();
+    fresh.vfunc_set_actor(actor(300, 200));
+    // every surface runs the same program, and a value it has not set itself is that of the surface drawn before
+    const needs = [...read('refraction.glsl').matchAll(/^uniform\s+(?!sampler2D)\w+\s+(\w+);/gm)].map(m => m[1]);
+    const missing = needs.filter(name => !fresh.sent.has(name));
+    ok(needs.length > 30 && !missing.length, `new glass takes nothing from the glass drawn before it: ${missing}`);
+    ok([...fresh.sent].filter(([name]) => /^(sway|touch)_/.test(name)).every(([, v]) => v === 0), 'and is at rest');
+}
+{
     const { R, actor, ...s } = Shell();
     const early = new R.RefractionEffect();
     R.set_look({ depth: 0.5, tint: 0.25 });

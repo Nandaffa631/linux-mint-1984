@@ -14,6 +14,7 @@ const EffectBase = require('./effect_base.js');
 const SHADER_FILENAME = 'refraction.glsl';
 const SWAY_UNIFORMS = ['sway_bx', 'sway_by', 'sway_lx', 'sway_ly', 'sway_hx', 'sway_hy',
     'sway_w0x', 'sway_w0y', 'sway_w0t', 'sway_w0a', 'sway_w1x', 'sway_w1y', 'sway_w1t', 'sway_w1a'];
+const TOUCH_UNIFORMS = ['touch_x', 'touch_y', 'touch_on', 'touch_press'];
 
 const CLIP_STABILIZE_EPSILON = 1.0;
 // How far past its outline the glass can look, in px: its softest blur, the sway and a ripple. A
@@ -143,6 +144,11 @@ const RefractionEffect = new GObject.registerClass({
             this._clip_origin = null;
             this._glass_rect = null;
 
+            // All surfaces run one program on the graphics card. Cogl sends only what a surface has set itself,
+            // and the rest keeps the value of the surface drawn before it: a ripple on one widget would show
+            // on the next one. So every uniform gets a value here (tests/glass-touch.test.js looks).
+            for (const name of [...SWAY_UNIFORMS, ...TOUCH_UNIFORMS])
+                this.set_uniform_value(name, 0);
             Utils.setup_params(this, params);
             this.take_look();
 
