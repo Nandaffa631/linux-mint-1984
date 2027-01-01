@@ -208,6 +208,13 @@ var shellEnv = function ({ surfaces, motion }) {
       const all = parent.get_children();
       return all.indexOf(a) > all.indexOf(b);
    };
+   const safely = fn => {
+      try { fn(); } catch (e) {
+         if (!failed) global.logError(`BlurCinnamon: touch: ${e}\n${e.stack}`);
+         failed = true;                                   // once is enough for the log
+         env.onError();                                   // looks again in a second
+      }
+   };
    const env = {
       onFrame: null,
       onError: null,
@@ -243,13 +250,7 @@ var shellEnv = function ({ surfaces, motion }) {
       frames: on => {
          if (on && !timeline) {
             timeline = new Clutter.Timeline({ duration: 1000, repeat_count: -1 });
-            frameId = timeline.connect('new-frame', () => {
-               try { env.onFrame(); } catch (e) {
-                  if (!failed) global.logError(`BlurCinnamon: touch: ${e}\n${e.stack}`);
-                  failed = true;                          // once is enough for the log
-                  env.onError();
-               }
-            });
+            frameId = timeline.connect('new-frame', () => safely(env.onFrame));
             timeline.start();
          } else if (!on && timeline) {
             timeline.disconnect(frameId);
@@ -258,7 +259,7 @@ var shellEnv = function ({ surfaces, motion }) {
          }
       },
       later: (ms, fn) => {
-         let id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => { id = 0; fn(); return GLib.SOURCE_REMOVE; });
+         let id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => { id = 0; safely(fn); return GLib.SOURCE_REMOVE; });
          return () => { if (id) GLib.source_remove(id); id = 0; };
       },
       watchIdle: (ms, fn) => {

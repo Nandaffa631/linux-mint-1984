@@ -268,6 +268,7 @@ class Widget:
     def put(self, value): self.value = value
     def get_value(self): return self.value
     def queue_draw(self): pass
+    def drop(self): held, self.grab = self.grab is not None, None; return held
     def hide(self): pass
     def get_mapped(self): return True
 
@@ -440,6 +441,37 @@ class PanelTest(unittest.TestCase):
         self.assertTrue(p.awake and p.sliders['depth'].sensitive)
         self.assertFalse(p._knock())                    # awake: it stops asking
         self.assertEqual((p.look, p.opened), (PRESETS['marble'], opened))
+
+    def test_a_change_made_just_before_cinnamon_stalls_is_saved_after_it(self):
+        p = self.start()
+        self.bus.fail = True
+        self.by_hand('depth', 0.3)
+        self.bus.answer()
+        self.assertEqual((p.awake, p.sliders['depth'].grab), (False, None))
+        self.bus.fail = False
+        self.bus.state = {**self.bus.state, 'look': {**PRESETS['1984'], 'depth': 0.3}}
+        p.wake()
+        self.assertTrue(p.awake and p.unsaved)
+        p.close()
+        self.assertEqual(self.bus.calls[-1], ('Save', None))
+
+    def test_gaming_mode_while_the_panel_is_open(self):
+        p, enabled = self.start(), m.glass_enabled
+        self.addCleanup(setattr, m, 'glass_enabled', enabled)
+        m.glass_enabled = lambda: True
+        p._on_extensions()
+        self.assertTrue(p.awake)
+        m.glass_enabled = lambda: False
+        p._on_extensions()
+        self.assertEqual((p.awake, p.sliders['depth'].sensitive), (False, False))
+
+    def test_two_sliders_sent_back_one_after_the_other_both_arrive(self):
+        p = self.start(look={**PRESETS['1984'], 'depth': 0.1, 'tint': 0.9})
+        p.restore('depth')
+        self.frames(3)
+        p.restore('tint')
+        self.frames(60)
+        self.assertEqual((p.look, self.bus.sets()[-1]), (PRESETS['1984'], PRESETS['1984']))
 
     def test_opened_without_cinnamon_it_shows_calm_sliders_and_asks_again(self):
         bus = Bus()

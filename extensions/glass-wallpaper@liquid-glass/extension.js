@@ -234,14 +234,17 @@ class Controller {
         let layer = { show: Object.assign({}, show), holder, player: null };
         let below = this.layer;
         this.layer = layer;
-        let fade = () => holder.ease({
-            opacity: 255, duration: Lib.FADE_MS, mode: Clutter.AnimationMode.EASE_IN_OUT_QUAD,
-            onComplete: () => {
-                if (this.wall !== wall) return;
-                let all = wall.get_children();
-                all.slice(0, all.indexOf(holder)).forEach(c => c.destroy());        // what it covers now
-            },
-        });
+        let fade = () => {
+            if (!this.layer) return;        // a picture that loaded too late: the wall is already going
+            holder.ease({
+                opacity: 255, duration: Lib.FADE_MS, mode: Clutter.AnimationMode.EASE_IN_OUT_QUAD,
+                onComplete: () => {
+                    if (this.wall !== wall) return;
+                    let all = wall.get_children();
+                    all.slice(0, all.indexOf(holder)).forEach(c => c.destroy());        // what it covers now
+                },
+            });
+        };
         try {
             let size = { width: this.screenW, height: this.screenH };
             if (show.kind === 'shader') {

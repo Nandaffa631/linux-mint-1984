@@ -6819,7 +6819,8 @@ function startGlass() {
    interfaceSettings = new Gio.Settings({ schema_id: 'org.cinnamon.desktop.interface' });
    glassLook = new Live.Live({ apply: (look) => Refraction.set_look(look), motion: motionAllowed });
    glassLook.enable();
-   glassTouch = Touch.start({ surfaces: Refraction.surfaces, motion: motionAllowed });
+   // With the reaction at 0 nothing would be seen, so nothing is drawn for it either
+   glassTouch = Touch.start({ surfaces: Refraction.surfaces, motion: () => motionAllowed() && glassLook.look.touch > 0 });
 }
 
 function stopGlass() {

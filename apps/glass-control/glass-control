@@ -515,10 +515,15 @@ class Slider(Gtk.Scale):
         return True
 
     def _on_release(self, *_):
-        if self.grab is not None:
-            self._let_go()
+        if self.drop():
             self.panel.save()
         return True
+
+    def drop(self):
+        held = self.grab is not None
+        if held:
+            self._let_go()
+        return held
 
     def _let_go(self):
         self.grab = None
@@ -694,7 +699,8 @@ def best_place(area, size, widgets, margin=16):
     def hidden(x, y):
         return sum(max(0, min(x + size[0], wx + w) - max(x, wx)) * max(0, min(y + size[1], wy + h) - max(y, wy))
                    for wx, wy, w, h in widgets)
-    places = [(x, y) for x in [right, *range(right, left, -8), left] for y in [*range(top, bottom, 8), bottom]]
+    step = max(8, round(((right - left) * (bottom - top)) ** 0.5 / 64))     # as quick on a large screen
+    places = [(x, y) for x in [right, *range(right, left, -step), left] for y in [*range(top, bottom, step), bottom]]
     return min(places, key=lambda p: (hidden(*p), min(p[0] - left, right - p[0]), p[1] - top))
 
 
@@ -721,6 +727,9 @@ class Panel:
         self._build()
         if self.theme:
             self.theme.connect('changed::name', lambda *_: self._appearance())
+        self.cinnamon = settings_of('org.cinnamon')
+        if self.cinnamon:
+            self.cinnamon.connect('changed::enabled-extensions', self._on_extensions)
         self._appearance()
         self.wake()
 
@@ -858,6 +867,8 @@ class Panel:
             self.fall_asleep()
             return
         self.awake = True
+        if self.opened:                 # what was changed before it stopped answering still has to be saved
+            self.unsaved = not near(state['look'], state['saved'])
         if state['presets'] != self.presets:
             self.presets = state['presets']
             self._shelve()
@@ -879,10 +890,16 @@ class Panel:
     def fall_asleep(self):
         self.awake = False
         self.unsaved = False
+        for slider in self.sliders.values():
+            slider.drop()
         self._end_glide()
         self._awake_looks()
         if not self._knock_id:          # it may only have been busy
             self._knock_id = GLib.timeout_add_seconds(KNOCK_S, self._knock)
+
+    def _on_extensions(self, *_):
+        if self.awake and not glass_enabled():      # Gaming Mode: the glass behind this window is gone
+            self.fall_asleep()
 
     def _knock(self):
         if not self.awake:
@@ -975,7 +992,8 @@ class Panel:
         """Double click: this one slider back to the preset it started from."""
         if self.awake:
             self.unsaved = True
-            self.go({**self.look, key: self.presets.get(self.base, self.look)[key]}, send=True)
+            goal = self.glide[1] if self.glide else self.look       # the others go on to where they were going
+            self.go({**goal, key: self.presets.get(self.base, goal)[key]}, send=True)
 
     def undo(self):
         if self.awake and self.opened:

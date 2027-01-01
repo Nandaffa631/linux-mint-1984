@@ -386,5 +386,22 @@ for (let scene of Lib.SCENES) {
     ok(live.size === before, `no actor is left behind (${live.size - before})`);
 }
 
+// ---- a picture that is ready only while the wall is going ----------------------------------------------------------------
+for (let loads of [0.1, 1.1, 1.25, 1.4, 1.6]) {
+    let c = new Controller(), real = Players.stillActor, ready = null;
+    Players.stillActor = (holder, path, w, h, done) => { ready = done; let gone = false; holder.connect('destroy', () => { gone = true; });
+        GLib.timeout_add(0, loads * 1000, () => { if (!gone) done(); return false; }); };
+    c.show({ kind: 'shader', id: 'smoke' });
+    run(1);
+    c.show({ kind: 'still', path: 'a' });
+    Players.stillActor = real;
+    run(1.2);
+    let picture = c.layer.holder, seen = 0;
+    c._release();
+    run(3, () => { if (loads > 1.2 && live.has(picture)) seen = Math.max(seen, picture.opacity); });
+    ok(seen === 0, `a picture loaded after ${loads} s does not appear while the wall goes (${seen})`);
+    ok(ready && c.wall === null && c.layer === null, `a picture loaded after ${loads} s does not stay on the desktop`);
+}
+
 print(`${passed} passed, ${failed} failed`);
 System.exit(failed ? 1 : 0);

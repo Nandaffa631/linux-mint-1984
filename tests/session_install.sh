@@ -319,6 +319,9 @@ check "update keeps the preset" grep -qx liquid "$H/.local/state/glass-preset/cu
 check "and writes its values" python3 -c 'import json, sys; assert json.load(open(sys.argv[1]))["radius"]["value"] == 9' "$SPICE"
 check "and keeps the look" grep -qx '{"preset": "marble", "tint": 0.5}' "$H/.config/liquid-glass/look.json"
 check "the panel's window is glass" grep -q '"Glass-control"' "$SPICE"
+rm "$H/.config/liquid-glass/look.json"                        # as after 1984.2, which had no looks yet
+install_full "$H" >/dev/null
+check "an old preset gets the look that goes with it" python3 -c 'import json, sys; assert json.load(open(sys.argv[1])) == {"preset": "water"}' "$H/.config/liquid-glass/look.json"
 out=$(uninstall_full "$H")
 check "uninstall names the look it leaves" grep -qF "~/.config/liquid-glass" <<< "$out"
 check "uninstall takes the glass settings back" test ! -e "$SPICE"

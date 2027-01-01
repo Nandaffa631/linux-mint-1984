@@ -14,6 +14,26 @@ function ok(cond, what) {
     else { failed++; print('FAIL ' + what); }
 }
 
+// ---- touch.js on the shell: a look that fails is tried again, also when it fails twice ---------------
+{
+    const due = [], logged = [];
+    let broken = false;
+    const GLib2 = { PRIORITY_DEFAULT: 0, SOURCE_REMOVE: false, get_monotonic_time: () => 0,
+        timeout_add: (prio, ms, fn) => { due.push([ms, fn]); return due.length; }, source_remove() {} };
+    const monitor = { add_idle_watch: () => 1, add_user_active_watch: () => 2, remove_watch() {} };
+    const { start } = new Function('imports', 'global', read('touch.js') + '\nreturn { start };')(
+        { gi: { GLib: GLib2, Clutter: { ModifierType: { BUTTON1_MASK: 256 } }, Meta: { IdleMonitor: { get_core: () => monitor } } }, ui: { main: {} } },
+        { get_pointer() { if (broken) throw new Error('no pointer'); return [1, 1, 0]; }, logError: e => logged.push(e) });
+    const touch = start({ surfaces: () => [], motion: () => true });
+    const tick = () => { const [ms, fn] = due.shift(); fn(); return ms; };
+    broken = true;
+    ok(tick() === 83 && tick() === 1000 && tick() === 1000 && due.length === 1, 'it goes on trying, once a second');
+    ok(logged.length === 1, 'and says so once');
+    broken = false;
+    ok(tick() === 1000 && tick() === 83 && due.length === 1, 'and then looks as before');
+    touch.destroy();
+}
+
 // ---- touch.js ----------------------------------------------------------------------------------
 const { Touch } = new Function('imports', 'global', read('touch.js') + '\nreturn { Touch };')({}, {});
 

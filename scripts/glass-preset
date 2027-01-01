@@ -188,7 +188,8 @@ if name == "original":
     elif os.path.exists(look_file):
         os.remove(look_file)
     print("look Reload")
-elif keep != "1" and not (keep == "same" and name == previous):
+elif (keep != "1" and not (keep == "same" and name == previous)) or (
+        LOOKS[name] != "1984" and not os.path.exists(look_file)):       # chosen before there was a look to keep
     write(look_file, {"preset": LOOKS[name]})
     print("look", LOOKS[name])
 
