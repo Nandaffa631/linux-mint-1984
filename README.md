@@ -114,7 +114,7 @@ Every surface is one drop of clear glass, drawn by one shader (`extensions/blur-
 
 The glass answers the pointer: it bends where the pointer comes in, swells under it, sinks when you press, and its light leans after it. The slider Reaction says how much. Only the widget of the Ministry of Truth is water, and ripples where you touch it.
 
-Text stays readable whatever is behind the glass: under it the brightness is held on the readable side, at 4.5:1 or better in every setting (`tests/glass-shader-check.py`).
+Text stays readable over most pictures: under it the brightness is held on the readable side, at 4.5:1 or better over white, black, grey and orange in every setting (`tests/glass-shader-check.py`). Over a strong red or magenta in dark mode it can fall to about 3:1, and coloured labels such as the date can be lower too.
 
 ## Everyday use
 
@@ -165,7 +165,7 @@ glass-preset 1984 | marble | bubble | water | frosted | original | status
 
 The five presets on one widget over the Searchlights wallpaper, drawn by the shader of the glass itself (`tests/glass-look.py`).
 
-`1984` is the default, `marble` the clearest and thickest, `bubble` thin with soap colours, `water` bends the most, `frosted` is milky. `original` returns the values from before the first switch. `liquid` and `classic` from earlier versions still work and mean `water` and `frosted`.
+`1984` is the default, `marble` is the thickest and bends the most, `bubble` is clear, bends little and has soap colours, `water` swells the most under the pointer, `frosted` is milky. For the milkier glass of 1984.2, set Milkiness to 30 in the panel. `original` returns the values from before the first switch. `liquid` and `classic` from earlier versions still work and mean `water` and `frosted`.
 
 ### Wallpapers
 
@@ -225,7 +225,7 @@ Measured on the reference machine (Ryzen 5 2600, RX 580, 1366x768) for the Cinna
 | Idle, still wallpaper | 184 MB after a start, 226 MB after a long test session | 1 to 2% |
 | Live wallpaper visible | 184 MB after a start | 12 to 16% |
 
-In 1984.2 the glass followed a live wallpaper only a few times a second. It now follows every frame and is drawn in one pass instead of four, and a frame costs about the same as before: 7 ms of one core, 1 ms of it for the glass. That makes 17 to 25% with a live wallpaper while the mouse rests. While it moves over the empty desktop the two eyes follow it, which makes 22% with a still picture and 34 to 40% with a live wallpaper. Over glass, or near an eye, everything there moves at 60 frames a second and it is more, up to about 60% with the main menu open.
+In 1984.2 the glass followed a live wallpaper only a few times a second. It now follows every frame and is drawn in one pass instead of four, and a frame costs about the same as before: 7 ms of one core, 1 ms of it for the glass. That makes 17 to 25% with a live wallpaper while the mouse rests, at 20 to 30 frames a second. While it moves over the empty desktop the two eyes follow it, which makes 22% with a still picture and 34 to 40% with a live wallpaper. Over glass, or near an eye, everything there moves at 60 frames a second and it is more, up to about 60% with the main menu open.
 
 Two background programs that older versions kept running (26 MB together) are gone; the session extension starts them only when they are needed. Windows that redraw all the time, such as a video or a spinner, cost more with glass on screen, because the glass above them is drawn again too. `bash scripts/ram-report.sh` and `bash scripts/wallpaper-cost.sh` show the numbers for your machine, and `bash scripts/checks/who-redraws.sh` says what asks for the frames.
 
