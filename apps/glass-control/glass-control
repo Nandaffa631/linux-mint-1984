@@ -43,7 +43,7 @@ SLIDERS = (
     ('dispersion', 'Edge colours', 'How far the colours split at the edge'),
     ('iridescence', 'Soap colours', 'The film of colours on a soap bubble'),
     None,
-    ('touch', 'Reaction', 'How much the glass swells under the pointer'),
+    ('touch', 'Reaction', 'How much the glass bends and swells under the pointer'),
 )
 KEYS = tuple(row[0] for row in SLIDERS if row)
 PRESET_NAMES = {'1984': '1984', 'marble': 'Marble', 'bubble': 'Bubble', 'water': 'Water', 'frosted': 'Frosted'}
