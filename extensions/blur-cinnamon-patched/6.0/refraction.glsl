@@ -262,16 +262,20 @@ void blurcinnamon_main() {
     vec2 look = at + body - dir * bend * (1.0 + 0.30 * touch_press * lg_touch) - sway;
     vec2 split = -dir * bend * 0.30 * lg_dispersion;
     // under the pointer the glass swells into a drop: larger in its middle, folded and coloured at its foot
-    float held = touch_on * lg_touch, swell = 0.0;
-    vec2 lean = vec2(0.0);
+    float held = touch_on * lg_touch, swell = 0.0, relief = 0.0;
+    vec2 lean = vec2(sway_bx, sway_by) / 11.0;      // a glass that bends turns its rim to the lamp
     if (held > 0.001) {
         vec2 touch = vec2(touch_x, touch_y), from = p - touch;
         float wide = min(74.0 * lg_scale, shortest * 0.62) * (1.0 - 0.16 * touch_press);
-        swell = held * exp(-dot(from, from) / (wide * wide));
-        vec2 pull = from * swell * (0.62 + 0.34 * touch_press) * (0.30 + 0.70 * lg_refraction) * (1.0 - u);
+        float drop = exp(-dot(from, from) / (wide * wide));
+        swell = held * drop;
+        // from 1 on the picture would turn over in the middle of the drop
+        float larger = min(held * (1.05 + 0.10 * touch_press) * (0.30 + 0.70 * lg_refraction), 0.85);
+        vec2 pull = from * drop * larger * (1.0 - u);
+        relief = dot(from, LIGHT) / wide * swell;
         look -= pull;
         split -= pull * 0.34 * lg_dispersion;
-        lean = clamp((touch - halfSize) / halfSize, -1.0, 1.0) * held;
+        lean += clamp((touch - halfSize) / halfSize, -1.0, 1.0) * held;
     }
     float soft = 11.0 * lg_scale * pow(1.0 - lg_clarity, 1.5) * (1.0 - 0.55 * u);
 
@@ -289,13 +293,16 @@ void blurcinnamon_main() {
     vec2 sheen = (q - vec2(-0.55, -0.80)) * vec2(0.9, 1.9);
     rgb += lg_reflection * power * 0.07 * exp(-dot(sheen, sheen) * 1.8);
     rgb += warm * power * swell * swell * (0.045 + 0.05 * touch_press);
+    // the drop is round: one side catches the lamp, the other lies in its own shade
+    rgb += warm * power * 0.30 * max(relief, 0.0);
+    rgb *= 1.0 + 0.50 * min(relief, 0.0);
 
     float veil = legible < 0.0 ? pow(lg_tint, 0.45) : 0.467 * lg_tint;
     rgb = keepLegible(mix(rgb, vec3(1.0), veil));
 
     // the lamp and its way out on the far side
     // it stands off the top left corner and leans after the pointer, so the light glides along the rim
-    vec2 stand = normalize(vec2(0.72) - 0.60 * lean);
+    vec2 stand = normalize(vec2(0.72) - 0.60 * clamp(lean, -1.0, 1.0));
     vec2 corner = 1.4142 * stand * (halfSize + vec2(0.42, 0.55) * shortest);
     float spread = shortest * 0.55;
     float round_ = min(shortest * 0.5, 2.6 * bezel);

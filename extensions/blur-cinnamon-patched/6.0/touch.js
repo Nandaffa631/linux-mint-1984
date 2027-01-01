@@ -1,6 +1,7 @@
 // liquid-glass patch: added by the liquid-glass-project, see ../NOTICE
-// The glass answers the pointer: it swells under it, sinks when pressed, and its light leans after it (see
-// "touch" in refraction.glsl). Not a ripple: nothing travels, and it is gone when the pointer is.
+// The glass answers the pointer: it gives way where the pointer comes in, swells under it, sinks when pressed,
+// and its light leans after it (see "touch" in refraction.glsl). Not a ripple: nothing travels, and it is
+// gone when the pointer is.
 //
 // What runs, and when:
 //   pointer over glass, or glass coming to rest   the frame clock, one surface drawn per frame
@@ -13,6 +14,9 @@ const IDLE_MS = 5000;
 const MAX_FRAME = 1 / 30, MAX_STEP = 1 / 240;
 
 // x and y trail the pointer a little, like something thick; coming and going are calm
+// How hard the pointer pushes the glass it goes into: a part of its own speed, px/s, within limits
+const PUSH = { part: 0.08, least: 110, most: 200 };
+
 const FOLLOW = { k: 520, c: 38 }, COME = { k: 190, c: 25 }, PRESS = { k: 620, c: 36 };
 
 class Spring {
@@ -40,6 +44,7 @@ var Touch = class {
    // env.glassAt(x, y)    { effect, owner, rect: [x, y, width, height] } of the glass seen there, or null
    // env.rectOf(effect, owner)  where that glass is now, or null when it is gone (effects are reused: the
    //                      owner is the actor it was on)
+   // env.push(owner, vx, vy)  the pointer went into the glass of this actor, that way
    // env.motion()         may anything move?
    // env.frames(on)       start or stop calling frame()
    // env.later(ms, fn)    one-shot timer, returns its cancel function
@@ -50,6 +55,7 @@ var Touch = class {
       this._drops = new Map();      // effect -> springs
       this._here = null;            // the effect under the pointer
       this._seen = [NaN, NaN, false];
+      this._seenAt = 0;
       this._cancel = null;
       this._running = false;
       this._idle = false;
@@ -97,7 +103,8 @@ var Touch = class {
    // Where is the pointer, and over which glass? True when that changed something.
    _notice() {
       const [x, y, pressed] = this._env.pointer();
-      const [sx, sy, sp] = this._seen;
+      const [sx, sy, sp] = this._seen, now = this._env.now(), since = now - this._seenAt;
+      this._seenAt = now;
       if (x === sx && y === sy && pressed === sp)
          return false;
       this._seen = [x, y, pressed];
@@ -108,6 +115,8 @@ var Touch = class {
          this._leave(before);
       if (!glass)
          return !!before;
+      if (before !== this._here)
+         this._push(glass.owner, x - sx, y - sy, since);
       let drop = this._drops.get(glass.effect);
       const px = x - glass.rect[0], py = y - glass.rect[1];
       if (!drop) {
@@ -122,6 +131,14 @@ var Touch = class {
       drop.on.target = 1;
       drop.press.target = pressed ? 1 : 0;
       return true;
+   }
+
+   // Only a pointer that came in pushes, not glass that opened under it (then nothing was seen before: NaN)
+   _push(owner, dx, dy, since) {
+      const way = Math.hypot(dx, dy);
+      if (!(way > 0)) return;
+      const speed = Math.max(PUSH.least, Math.min(PUSH.most, way / Math.max(since, 1 / 120) * PUSH.part));
+      this._env.push(owner, dx / way * speed, dy / way * speed);
    }
 
    _leave(effect) {
@@ -181,8 +198,8 @@ var Touch = class {
    }
 };
 
-// The shell side. surfaces() -> [[effect, viewport]] of the glass on the screen; motion() as above.
-var shellEnv = function ({ surfaces, motion }) {
+// The shell side. surfaces() -> [[effect, viewport]] of the glass on the screen; motion() and push() as above.
+var shellEnv = function ({ surfaces, motion, push }) {
    const { GLib, Clutter, Meta } = imports.gi;
    let timeline = null, frameId = 0, failed = false;
    const rectOf = viewport => {
@@ -195,7 +212,8 @@ var shellEnv = function ({ surfaces, motion }) {
       for (let i = actors.length - 1; i >= 0; i--) {
          const w = actors[i].meta_window;
          if (!w || w.minimized || w.get_window_type() === Meta.WindowType.DESKTOP) continue;
-         if (!w.is_on_all_workspaces() && w.get_workspace() !== workspace) continue;
+         // nor what "show desktop" put away: it is not minimized, and the widgets are what is seen then
+         if (!w.located_on_workspace(workspace) || !w.showing_on_its_workspace()) continue;
          const r = w.get_frame_rect();
          if (x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height) return actors[i];
       }
@@ -247,6 +265,7 @@ var shellEnv = function ({ surfaces, motion }) {
          return viewport && viewport === owner ? rectOf(viewport) : null;
       },
       motion,
+      push,
       frames: on => {
          if (on && !timeline) {
             timeline = new Clutter.Timeline({ duration: 1000, repeat_count: -1 });

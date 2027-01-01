@@ -34,11 +34,31 @@ function ok(cond, what) {
     touch.destroy();
 }
 
+// ---- touch.js on the shell: what lies over a widget -------------------------------------------------
+{
+    const workspace = {};
+    const win = more => ({ contains: () => false, meta_window: { minimized: false, get_window_type: () => 0, located_on_workspace: w => w === workspace,
+        showing_on_its_workspace: () => true, get_frame_rect: () => ({ x: 0, y: 0, width: 1366, height: 768 }), ...more } });
+    let windows = [];
+    const card = { _blurCinnamonVisibleRect: [25, 68, 302, 107], mapped: true, opacity: 255, get_parent: () => null };
+    const { shellEnv } = new Function('imports', 'global', read('touch.js') + '\nreturn { shellEnv };')(
+        { gi: { GLib: {}, Clutter: {}, Meta: { WindowType: { DESKTOP: 1 } } }, ui: { main: { deskletContainer: { isModal: false } } } },
+        { desklet_container: { contains: a => a === card }, window_group: { contains: () => false }, get_window_actors: () => windows,
+            workspace_manager: { get_active_workspace: () => workspace } });
+    const env = shellEnv({ surfaces: () => [[{}, card]] });
+    const answers = (what, yes, ...list) => { windows = list; ok(!!env.glassAt(100, 100) === yes, what); };
+    answers('a widget answers on the bare desktop', true, win({ get_window_type: () => 1 }));
+    answers('not under a window', false, win({}));
+    answers('but when that window is minimized', true, win({ minimized: true }));
+    answers('or on another workspace', true, win({ located_on_workspace: () => false }));
+    answers('or put away by "show desktop", which does not minimize it', true, win({ showing_on_its_workspace: () => false }));
+}
+
 // ---- touch.js ----------------------------------------------------------------------------------
 const { Touch } = new Function('imports', 'global', read('touch.js') + '\nreturn { Touch };')({}, {});
 
 function World({ motion = true } = {}) {
-    const w = { t: 100, ptr: [500, 500, false], glass: [], timers: new Map(), running: false, looks: 0, motion, idle: null };
+    const w = { t: 100, ptr: [500, 500, false], pushes: [], glass: [], timers: new Map(), running: false, looks: 0, motion, idle: null };
     let ids = 0;
     w.add = (x, y, width, height) => {
         const g = { owner: {}, rect: [x, y, width, height], sets: [], resets: 0,
@@ -53,6 +73,7 @@ function World({ motion = true } = {}) {
             return g ? { effect: g, owner: g.owner, rect: g.rect } : null;
         },
         rectOf: (g, owner) => w.glass.includes(g) && g.owner === owner ? g.rect : null,
+        push: (owner, vx, vy) => w.pushes.push([owner, vx, vy]),
         motion: () => w.motion,
         frames: on => { w.running = on; },
         later: (ms, fn) => { const id = ++ids; w.timers.set(id, { at: w.t + ms / 1000, fn }); return () => w.timers.delete(id); },
@@ -80,6 +101,10 @@ const last = g => g.sets[g.sets.length - 1];
     w.run(0.1);
     ok(w.running && card.sets.length > 0, 'it answers within a tenth of a second');
     ok(card.sets[0][0] === 50 && card.sets[0][1] === 40, 'where the pointer came in, not flying there');
+    ok(w.pushes.length === 1 && w.pushes[0][0] === card.owner, 'the glass it went into is pushed, once');
+    const [, pushX, pushY] = w.pushes[0];
+    ok(pushX < 0 && Math.abs(pushX / pushY - 350 / 360) < 1e-6, 'the way the pointer went');
+    ok(Math.abs(Math.hypot(pushX, pushY) - 200) < 1e-6, 'no harder than the limit: ' + Math.hypot(pushX, pushY));
     const rise = card.sets.map(s => s[2]);
     ok(rise.every((v, i) => !i || v >= rise[i - 1]), 'the swell only grows on the way in');
     w.run(1);
@@ -110,7 +135,9 @@ const last = g => g.sets[g.sets.length - 1];
 {
     const w = World(), a = w.add(0, 0, 100, 100), b = w.add(100, 0, 100, 100);
     w.ptr = [50, 50, false]; w.run(1);
+    w.pushes.length = 0;
     w.ptr = [150, 50, false]; w.run(0.12);
+    ok(w.pushes.length === 1 && w.pushes[0][0] === b.owner && w.pushes[0][1] >= 110, 'the next surface is pushed too');
     ok(last(a)[2] < 1 && last(b)[2] > 0, 'one swell sinks while the next rises');
     w.run(1.5);
     ok(a.resets === 1 && last(b)[2] === 1 && w.touch.drops === 1, 'only the surface under the pointer keeps it');
@@ -138,7 +165,7 @@ const last = g => g.sets[g.sets.length - 1];
 {
     const w = World({ motion: false }), card = w.add(0, 0, 200, 200);
     w.ptr = [20, 20, true]; w.run(1);
-    ok(!card.sets.length && !w.running, 'animations off: the glass is still');
+    ok(!card.sets.length && !w.running && !w.pushes.length, 'animations off: the glass is still');
 }
 
 {
@@ -148,6 +175,10 @@ const last = g => g.sets[g.sets.length - 1];
     menu.owner = {}; menu.rect = [600, 0, 200, 200];
     w.run(0.2);
     ok(menu.resets === 1 && w.touch.drops === 0 && !w.running, 'reused glass does not keep the old swell');
+    w.pushes.length = 0;
+    w.touch._seen = [NaN, NaN, false];
+    w.add(100, 100, 100, 100); w.run(0.2);
+    ok(w.touch.drops === 1 && !w.pushes.length, 'glass that opens under the pointer is not pushed by it');
     w.ptr = [610, 10, false]; w.run(0.1);
     ok(last(menu)[0] === 10 && last(menu)[2] < 1, 'and rises anew where the pointer comes in');
 }

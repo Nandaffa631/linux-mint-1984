@@ -6819,8 +6819,16 @@ function startGlass() {
    interfaceSettings = new Gio.Settings({ schema_id: 'org.cinnamon.desktop.interface' });
    glassLook = new Live.Live({ apply: (look) => Refraction.set_look(look), motion: motionAllowed });
    glassLook.enable();
-   // With the reaction at 0 nothing would be seen, so nothing is drawn for it either
-   glassTouch = Touch.start({ surfaces: Refraction.surfaces, motion: () => motionAllowed() && glassLook.look.touch > 0 });
+   glassTouch = Touch.start({
+      surfaces: Refraction.surfaces,
+      // With the reaction at 0 nothing would be seen, so nothing is drawn for it either
+      motion: () => motionAllowed() && glassLook.look.touch > 0,
+      // Mac Dock FX bends the glass (sway.js), by as much as the slider "Reaction" says
+      push: (viewport, vx, vy) => {
+         const much = glassLook.look.touch / Live.PRESETS['1984'].touch;
+         if (global.lgPush) global.lgPush(viewport, vx * much, vy * much);
+      },
+   });
 }
 
 function stopGlass() {

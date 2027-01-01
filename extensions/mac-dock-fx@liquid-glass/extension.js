@@ -4,7 +4,7 @@
 //
 //   spring.js, maths.js, ticker.js   the motion core (tested headless)
 //   sway.js                          shader sway of the glass (needs the patched Blur Cinnamon), and
-//                                    the ripples, which only the Ministry of Truth has
+//                                    the ripples, which only the Ministry of Truth's card has
 //   dock.js, topbar.js, menus.js     the three surfaces
 const AppletManager = imports.ui.appletManager;
 const Clutter = imports.gi.Clutter;
@@ -19,7 +19,7 @@ const MessageTray = imports.ui.messageTray;
 const ModalDialog = imports.ui.modalDialog;
 const OsdWindow = imports.ui.osdWindow;
 const { Ticker } = require('./ticker');
-const { Sway, isWater } = require('./sway');
+const { Sway } = require('./sway');
 const { Spring, tween } = require('./spring');
 const { Dock } = require('./dock');
 const { TopBar } = require('./topbar');
@@ -30,7 +30,6 @@ const DOCK_CONFIG = '/cinnamon/spices/centered-cinnamon-dock@mostlynick3/centere
 let ticker = null, sway = null, dock = null, topBar = null, menus = null;
 let originalTooltipShow = null;
 let originalDialogOpen = null;
-let glassSignalId = 0;          // what the Ministry of Truth says about the pointer over it
 let originalOsdShow = null;
 let droppable = new Map();   // desklet -> [draggable, signal id]
 let deskletIds = 0;
@@ -67,6 +66,7 @@ function enable() {
     const iface = new Gio.Settings({ schema_id: 'org.cinnamon.desktop.interface' });
     sway = new Sway(ticker, undefined, () => motionOn() && iface.get_boolean('enable-animations'));
     global.lgRipple = (actor, how, x, y) => sway.ripple(actor, how, x, y);   // for the widget cards
+    global.lgPush = (viewport, vx, vy) => sway.push(viewport, vx, vy);       // for Blur Cinnamon's touch.js
     dock = new Dock(ticker, sway);
     topBar = new TopBar(ticker, sway, { gap: settings.top.lgGap ?? 6, floating: settings.top.lgFloating !== false });
 
@@ -85,7 +85,6 @@ function enable() {
     patchEndSessionDialog();
     patchDialogs();
     patchOsd(() => dockOnScreen() ? dockRest() : null);
-    watchMinistry();
     if (DEBUG) startFrameStats();
     topBar.onChildrenChanged = patchMenuApplet;
     dock.onAttached = patchMenuApplet;
@@ -104,8 +103,6 @@ function disable() {
     unpatchTooltips();
     unpatchDialogs();
     unpatchOsd();
-    if (glassSignalId) Gio.DBus.session.signal_unsubscribe(glassSignalId);
-    glassSignalId = 0;
     unpatchMenuApplet();
     unpatchNotifications();
     unpatchEndSessionDialog();
@@ -114,6 +111,7 @@ function disable() {
     ticker.stop();
     delete global.lgBusy;
     delete global.lgRipple;
+    delete global.lgPush;
     ticker = sway = dock = topBar = menus = null;
 }
 
@@ -154,31 +152,6 @@ function unpatchOsd() {
     OsdWindow.OsdWindow.prototype.show = originalOsdShow;
     originalOsdShow = null;
     for (const osd of Main.osdWindowManager?._osdWindows || []) osd.margin_bottom = 0;
-}
-
-// The windows of the Ministry of Truth get their pointer events from X, not from the shell. So the app says
-// when the pointer comes in (PointerEntered), and where it is pressed or a question is sent (Touched: how,
-// x, y in pixels of the screen), and the glass under it answers.
-function watchMinistry() {
-    glassSignalId = Gio.DBus.session.signal_subscribe(null, 'org.liquidglass.Glass', null,
-        '/org/liquidglass/Glass', null, Gio.DBusSignalFlags.NONE, (connection, sender, path, iface, name, args) => {
-            try {
-                if (name === 'PointerEntered') rippleMinistry('enter', ...global.get_pointer());
-                else if (name === 'Touched') rippleMinistry(...args.deep_unpack());
-            } catch (e) {
-                global.logError('mac-dock-fx: window glass: ' + e);
-            }
-        });
-}
-
-function rippleMinistry(how, x, y) {
-    // X gave the app this event, so nothing lies over its window there
-    const at = global.get_window_actors().reverse().find(actor => {
-        if (!actor.visible || !isWater(actor)) return false;
-        const rect = actor.meta_window.get_frame_rect();
-        return x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height;
-    });
-    if (at) sway.ripple(at, how, x, y);
 }
 
 // The glass of a dialog (power, confirm, run, password) gives a little as it opens

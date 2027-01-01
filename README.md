@@ -90,7 +90,7 @@ Backups are in `~/.local/state/mint1984/`. A file you changed after installing i
 | Glass | One recipe for dock, bar, menus, tooltips, notifications, OSD, Alt+Tab, widgets and dialogs | `extensions/blur-cinnamon-patched`, `scripts/glass-preset` |
 | Dock | Centered pill, icons grow under the pointer, launch hop, dots under open apps, hides over maximised windows | `extensions/mac-dock-fx@liquid-glass`, dock patch |
 | Top bar | A pill that floats below the screen edge and leans towards the pointer | `extensions/mac-dock-fx@liquid-glass` |
-| Motion | The glass gives a little when something opens, lands or is pressed. Only the Ministry of Truth ripples | `extensions/mac-dock-fx@liquid-glass` |
+| Motion | The glass gives a little when something opens, lands, is pressed or the pointer comes in. Only the Ministry of Truth widget ripples | `extensions/mac-dock-fx@liquid-glass` |
 | Window animations | Open, close, maximize, tile; minimize into the dock icon | `extensions/glass-motion@liquid-glass`, Magic Lamp patch |
 | Menu eye | An eye on the menu button, see below | `extensions/big-brother-eye@liquid-glass` |
 | Wallpapers | Three live scenes, your own pictures, GIFs and videos, a picker | `extensions/glass-wallpaper@liquid-glass`, `scripts/glass-wallpaper` |
@@ -112,7 +112,7 @@ The pupil follows the pointer anywhere on the screen. It blinks, opens wider whe
 
 Every surface is one drop of clear glass, drawn by one shader (`extensions/blur-cinnamon-patched/6.0/refraction.glsl`). The body magnifies what is behind it a little. In the last pixels before the edge the picture folds over and its colours part. A lamp at the top left leaves a stroke of light in the rim, and the light it gathers comes out at the opposite corner, orange on one side and blue on the other. Its strength and colour come from the scene behind the glass, so a searchlight passing by lights it up.
 
-The glass answers the pointer: it swells under it, sinks when you press, and its light leans after it. Only the Ministry of Truth is water: its window and its widget ripple where you touch them.
+The glass answers the pointer: it bends where the pointer comes in, swells under it, sinks when you press, and its light leans after it. The slider Reaction says how much. Only the widget of the Ministry of Truth is water, and ripples where you touch it.
 
 Text stays readable whatever is behind the glass: under it the brightness is held on the readable side, at 4.5:1 or better in every setting (`tests/glass-shader-check.py`).
 

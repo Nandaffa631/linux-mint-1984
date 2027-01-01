@@ -226,7 +226,7 @@ function fakeGlass(owner = {}) {
 }
 const aWindow = name => ({ meta_window: { get_wm_class: () => name } });
 const aCard = (kind, uuid = 'glass-widgets@liquid-glass') => ({ _delegate: { kind, metadata: { uuid } } });
-const MINISTRY = aWindow('Ministry-of-truth');
+const MINISTRY = aCard('ai');
 const bench = (owner, motion) => {
     const env = fakeClock(), sway = new Sway(env.ticker, () => env.now, motion);
     return { env, sway, glass: fakeGlass(owner) };
@@ -275,7 +275,8 @@ test('no motion, no sway and no ripple: the same rule as everything else that mo
     let motion = false;
     const { env, sway, glass } = bench(MINISTRY, () => motion);
     sway.kick(glass.actor, { bendY: 50 });
-    for (const how of ['enter', 'press', 'send']) sway.ripple(glass.actor, how, 150, 250);
+    for (const how of ['enter', 'press']) sway.ripple(glass.actor, how, 150, 250);
+    sway.push(glass.actor._lgViewport, 100, 0);
     check(env.made === 0, 'moved with motion off');
     motion = true;
     sway.ripple(glass.actor, 'enter', 150, 250);
@@ -284,23 +285,47 @@ test('no motion, no sway and no ripple: the same rule as everything else that mo
 });
 
 // ---- water ------------------------------------------------------------------------------------
-test('only the Ministry of Truth is water: nothing else ever ripples', () => {
-    const others = { 'a menu, the dock, a dialog': {}, 'another window': aWindow('Nemo'), 'a window without a name': aWindow(null),
+test('only the card of the Ministry of Truth is water: nothing else ever ripples', () => {
+    const others = { 'a menu, the dock, a dialog': {}, 'its own window': aWindow('Ministry-of-truth'), 'another window': aWindow('Nemo'), 'a window without a name': aWindow(null),
                      'the clock card': aCard('clock'), 'the LocalSend card': aCard('localsend'), 'a desklet of someone else': aCard('ai', 'x@y'),
                      'an applet': { _delegate: { kind: 'ai' } } };
     for (const [what, owner] of Object.entries(others)) {
         const { env, sway, glass } = bench(owner);
-        for (const how of ['enter', 'press', 'send']) sway.ripple(glass.actor, how, 150, 250);
-        check(env.made === 0, what + ' answers a touch');
+        for (const how of ['enter', 'press']) sway.ripple(glass.actor, how, 150, 250);
+        check(env.made === 0, what + ' ripples');
     }
-    for (const owner of [MINISTRY, aCard('ai')]) {
-        const { env, sway, glass } = bench(owner);
-        sway.ripple(glass.actor, 'press', 150, 260);
-        rest(env);
-        check(glass.rings() === 1 && glass.resets === 1, 'the Ministry of Truth does not');
-        const [first] = glass.sets;
-        check(first.sway_w0x === 50 && first.sway_w0y === 60, 'from where it was touched, in glass coordinates');
+    const { env, sway, glass } = bench(MINISTRY);
+    sway.ripple(glass.actor, 'press', 150, 260);
+    rest(env);
+    check(glass.rings() === 1 && glass.resets === 1, 'the card does not');
+    const [first] = glass.sets;
+    check(first.sway_w0x === 50 && first.sway_w0y === 60, 'from where it was touched, in glass coordinates');
+});
+
+test('the pointer coming in bends any glass, 4 to 8 px and most where it came in, without a ripple', () => {
+    const sides = { left: [1, 0, [-1, 0]], right: [-1, 0, [1, 0]], top: [0, 1, [0, -1]], bottom: [0, -1, [0, 1]] };
+    for (const [side, [dx, dy, hang]] of Object.entries(sides)) {
+        for (const speed of [110, 200]) {                 // the limits of PUSH in touch.js
+            for (const owner of [{}, MINISTRY, aWindow('Ministry-of-truth')]) {
+                const { env, sway, glass } = bench(owner);
+                sway.push(glass.actor._lgViewport, dx * speed, dy * speed);
+                rest(env);
+                const along = glass.sets.map(v => v.sway_bx * dx + v.sway_by * dy), peak = Math.max(...along);
+                check(along[0] > 0 && peak > 4 && peak < 8, `from the ${side}, ${speed} px/s: ${peak} px`);
+                check(glass.sets.every(v => v.sway_hx === hang[0] && v.sway_hy === hang[1]), 'gives most on the ' + side);
+                check(glass.rings() === 0 && glass.resets === 1, 'a ripple, or not back to exactly zero');
+            }
+        }
     }
+    const { env, sway, glass } = bench();
+    sway.kick(glass.actor, { bendY: 110 });              // a menu that is still opening
+    env.tick();
+    sway.push(glass.actor._lgViewport, 90, 0);
+    env.tick();
+    const v = glass.sets[glass.sets.length - 1];
+    check(v.sway_hx === 0 && v.sway_hy === 1 && v.sway_bx > 0, 'keeps hanging where it hung, or it would jump');
+    sway.push(null, 90, 0);
+    sway.disable();
 });
 
 test('a bend never carries a ripple, whatever a caller asks for', () => {
@@ -318,14 +343,13 @@ test('a bend never carries a ripple, whatever a caller asks for', () => {
     }
 });
 
-test('one ripple and a push inwards per visit, a stronger one per press', () => {
+test('one ripple per visit, a stronger one per press', () => {
     const { env, sway, glass } = bench(MINISTRY);
-    sway.ripple(glass.actor, 'enter', 102, 400);         // GTK tells one visit twice, the field after the window
+    sway.ripple(glass.actor, 'enter', 102, 400);         // along the edge: in, out and in again
     env.tick();
     sway.ripple(glass.actor, 'enter', 110, 400);
     env.tick();
     check(glass.rings() === 1 && glass.strongest() === 6, 'rings on the way in: ' + glass.rings());
-    check(glass.sets[1].sway_bx > 0 && glass.sets[1].sway_by === 0, 'pushed away from the left edge');
     sway.ripple(glass.actor, 'press', 250, 300);
     env.tick();
     check(glass.rings() === 2 && glass.strongest() === 9, 'the press adds its own');
@@ -347,54 +371,6 @@ test('many quick presses: the newest always shows, and the water comes to rest',
     }
     rest(env);
     check(glass.resets === 1, 'not back to exactly zero');
-});
-
-test('a question is a drop: two rings from one point, the second one later and softer', () => {
-    const { env, sway, glass } = bench(MINISTRY);
-    sway.ripple(glass.actor, 'send', 2000, 300);         // a point outside is brought to the edge
-    let first = 0, second = 0, time = 0;
-    while (env.ticker.busy) {
-        env.tick();
-        time += 1 / 60;
-        const v = glass.sets[glass.sets.length - 1];
-        if (!first && v.sway_w0a > 0) first = time;
-        if (!second && v.sway_w1a > 0) second = time;
-        check(v.sway_w0t >= 0 && v.sway_w1t >= 0, 'a negative age reaches the shader');
-        check(v.sway_w0a === 0 || v.sway_w0x === 300, 'outside of the glass: ' + v.sway_w0x);
-    }
-    near(second - first, 0.17, 0.02, 'the second ring');
-    check(glass.strongest() === 12, 'the drop is the strongest touch');
-    // while another ripple runs, the second ring stays away instead of cutting it
-    const b = bench(MINISTRY);
-    b.sway.ripple(b.glass.actor, 'press', 250, 300);
-    b.env.tick();
-    b.sway.ripple(b.glass.actor, 'send', 150, 300);
-    b.env.tick();
-    const v = b.glass.sets[b.glass.sets.length - 1];
-    check(v.sway_w0a === 9 && v.sway_w1a === 12, `${v.sway_w0a} and ${v.sway_w1a}`);
-    b.sway.disable();
-});
-
-test('what the app says reaches its own window, also under another one, and no other', () => {
-    const text = imports.byteArray.toString(GLib.file_get_contents(ROOT + '/extensions/mac-dock-fx@liquid-glass/extension.js')[1]);
-    const code = text.slice(text.indexOf('// The windows of the Ministry of Truth'), text.indexOf('// The glass of a dialog'));
-    let heard = null;
-    const touched = [], logged = [];
-    const win = (name, x, y, visible = true) => ({ visible, name, get_parent: () => null,
-        meta_window: { get_wm_class: () => name, get_frame_rect: () => ({ x, y, width: 760, height: 200 }) } });
-    const bar = win('Ministry-of-truth', 303, 56), hidden = win('Ministry-of-truth', 303, 56, false), nemo = win('Nemo', 300, 50);
-    const Gio = { DBusSignalFlags: { NONE: 0 }, DBus: { session: { signal_subscribe: (...a) => { heard = a[6]; return 1; } } } };
-    new Function('Gio', 'global', 'sway', 'isWater', `let glassSignalId = 0; ${code}; watchMinistry();`)(Gio, {
-        get_pointer: () => [400, 100, 0], get_window_actors: () => [bar, nemo, hidden], logError: e => logged.push(e),
-    }, { ripple: (...a) => touched.push(a) }, imports.sway.isWater);
-    const say = (name, args) => heard(null, ':1.2', '/p', 'i', name, { deep_unpack: () => args });
-    say('PointerEntered');
-    say('Touched', ['send', 500, 120]);
-    say('Touched', ['press', 10, 10]);
-    say('SomethingNew', [1]);
-    check(touched.length === 2 && touched.every(t => t[0] === bar), 'touches: ' + touched.length);
-    check(touched[0].slice(1).join() === 'enter,400,100' && touched[1].slice(1).join() === 'send,500,120', 'where: ' + touched.join(' '));
-    check(logged.length === 0, logged.join());
 });
 
 test('an unknown kind of touch is ignored', () => {

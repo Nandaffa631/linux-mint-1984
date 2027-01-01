@@ -1,27 +1,22 @@
-// The glass sways ("melambai"): one bend spring per surface, for what opens, lands or is pressed. The
-// Ministry of Truth is also a puddle of water, and ripples where it is touched. Both are written into the
-// sway uniforms of the patched refraction shader. Everything returns to exactly zero and stops.
+// The glass sways ("melambai"): one bend spring per surface, for what opens, lands, is pressed or has the
+// pointer come in. The Ministry of Truth's card is also a puddle of water, and ripples where it is touched.
+// Both are written into the sway uniforms of the patched refraction shader. Everything returns to exactly
+// zero and stops.
 const GLib = imports.gi.GLib;
 const { Spring } = require('./spring');
 
 const RIPPLE_SECONDS = 0.9;     // the shader's ripple is gone by then
 const LAG_SECONDS = 0.045;      // the free edge trails the bend
 const BEND_LIMIT = 9;           // px, approached softly
-const VISIT_SECONDS = 0.8;      // GTK tells one visit twice (the window, then the field): one ripple
+const VISIT_SECONDS = 0.8;      // along the edge, in and out and in again is one visit: one ripple
 
-// How the water answers. Rings: [seconds from now, px]. The pointer going in also pushes it along (px/s),
-// and a question sent is a drop falling in, with a second ring after the first.
-const RIPPLES = {
-    enter: { rings: [[0, 6]], push: 50 },
-    press: { rings: [[0, 9]] },
-    send: { rings: [[0, 12], [0.17, 7]] },
-};
+// How the water answers, in px
+const RIPPLES = { enter: 6, press: 9 };
 
-// The only water on this desktop: the window of the Ministry of Truth, and its card among the widgets.
-// Every ripple asks here first, whoever wants it.
+// The only water on this desktop: the card of the Ministry of Truth among the widgets. Its window is glass
+// like any other. Every ripple asks here first, whoever wants it.
 function isWater(actor) {
     for (let a = actor; a; a = a.get_parent()) {
-        if (a.meta_window) return a.meta_window.get_wm_class() === 'Ministry-of-truth';
         const owner = a._delegate;
         if (owner && owner.metadata && owner.metadata.uuid === 'glass-widgets@liquid-glass') return owner.kind === 'ai';
     }
@@ -55,10 +50,21 @@ var Sway = class {
         state.by.kick(bendY);
     }
 
+    // The pointer went into this glass, at vx, vy px/s (patched Blur Cinnamon, touch.js). The side where it
+    // came in gives most, unless the glass is still bending from something else.
+    push(viewport, vx, vy) {
+        const state = this._motion() && this._wakeGlass(viewport);
+        if (!state) return;
+        if (!state.bx.moving && !state.by.moving)
+            state.hang = Math.abs(vx) > Math.abs(vy) ? [-Math.sign(vx), 0] : [0, -Math.sign(vy)];
+        state.bx.kick(vx);
+        state.by.kick(vy);
+    }
+
     // The water ripples from a point on the stage. how: a name in RIPPLES.
     ripple(actor, how, x, y) {
-        const drop = RIPPLES[how];
-        if (!drop || !isWater(actor)) return;
+        const amplitude = RIPPLES[how];
+        if (!amplitude || !isWater(actor)) return;
         const now = this._now();
         if (how === 'enter' && now - actor._lgEntered < VISIT_SECONDS) return;
         const state = this._wake(actor);
@@ -66,26 +72,17 @@ var Sway = class {
         if (how === 'enter') actor._lgEntered = now;
         const [left, top, width, height] = state.rect;
         const px = Math.max(0, Math.min(width, x - left)), py = Math.max(0, Math.min(height, y - top));
-        for (const [after, amplitude] of drop.rings) {
-            // the free or the older slot, so a second click never cuts the first ripple
-            const slot = !state.waves[0] ? 0 : !state.waves[1] ? 1 : state.waves[0].age > state.waves[1].age ? 0 : 1;
-            if (after && state.waves[slot]) break;       // a second ring only where there is room
-            state.waves[slot] = { x: px, y: py, amplitude, age: -after };
-        }
-        if (drop.push) {
-            // inwards from the nearest edge, which is where the pointer came in
-            const edges = [[px, 1, 0], [width - px, -1, 0], [py, 0, 1], [height - py, 0, -1]];
-            const [, dx, dy] = edges.sort((a, b) => a[0] - b[0])[0];
-            state.hang = [0, 1];
-            state.bx.kick(drop.push * dx);
-            state.by.kick(drop.push * dy);
-        }
+        // the free or the older slot, so a second click never cuts the first ripple
+        const slot = !state.waves[0] ? 0 : !state.waves[1] ? 1 : state.waves[0].age > state.waves[1].age ? 0 : 1;
+        state.waves[slot] = { x: px, y: py, amplitude, age: 0 };
     }
 
     // The state of an actor's glass, with its clock running; null when nothing may move or it has no glass
     _wake(actor) {
-        if (!actor || !this._motion()) return null;
-        const viewport = this._viewportFor(actor);
+        return actor && this._motion() ? this._wakeGlass(this._viewportFor(actor)) : null;
+    }
+
+    _wakeGlass(viewport) {
         // a window's glass only knows the rectangle it samples, which is its frame
         const rect = viewport && (viewport._blurCinnamonVisibleRect || viewport._blurCinnamonSamplingRect);
         if (!rect) return null;                          // no glass here (blur off): nothing to move
@@ -125,8 +122,8 @@ var Sway = class {
         state.waves.forEach((w, i) => {
             values[`sway_w${i}x`] = w ? w.x : 0;
             values[`sway_w${i}y`] = w ? w.y : 0;
-            values[`sway_w${i}t`] = w ? Math.max(0, w.age) : 0;
-            values[`sway_w${i}a`] = w && w.age > 0 ? w.amplitude : 0;      // a second ring still waits
+            values[`sway_w${i}t`] = w ? w.age : 0;
+            values[`sway_w${i}a`] = w ? w.amplitude : 0;
         });
         effect.set_sway(values);
         return true;

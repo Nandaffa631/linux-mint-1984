@@ -511,43 +511,6 @@ class Ministry(Gtk.Application):
         if visual:
             win.set_visual(visual)
         win.set_app_paintable(True)
-        win.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.BUTTON_PRESS_MASK
-                       | Gdk.EventMask.BUTTON_RELEASE_MASK)
-        win.connect('enter-notify-event', self._on_pointer_in)
-        # only listens, on the way down to the widget under the pointer: the click stays that widget's
-        win.press = Gtk.GestureMultiPress.new(win)             # GTK does not hold on to it
-        win.press.set_button(0)
-        win.press.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-        win.press.connect('pressed', lambda gesture, count, x, y: self._ripple('press', win, x, y))
-
-    # ---- water ----
-    # The shell draws our glass and cannot see the pointer over our windows. Told where the glass is
-    # touched, it lets a ripple run from there (mac-dock-fx, sway.js).
-    def _tell_glass(self, signal, args=None):
-        bus = self.get_dbus_connection()
-        if bus:
-            bus.emit_signal(None, '/org/liquidglass/Glass', 'org.liquidglass.Glass', signal, args)
-
-    def _on_pointer_in(self, win, event):
-        # not when it comes back from a child, nor when a menu or a grab ends
-        if event.detail != Gdk.NotifyType.INFERIOR and event.mode == Gdk.CrossingMode.NORMAL:
-            self._tell_glass('PointerEntered')
-        return False
-
-    def _ripple(self, how, win, x, y):
-        """how: 'press' or 'send', at x, y in the window."""
-        _, left, top = win.get_window().get_origin()
-        scale = win.get_scale_factor()
-        self._tell_glass('Touched', GLib.Variant('(sii)', (how, round((left + x) * scale), round((top + y) * scale))))
-
-    def _drop_in(self, entry):
-        """A question is a drop falling into the water, right where its last word was typed."""
-        end = entry.get_layout_offsets()[0] + entry.get_layout().get_pixel_size()[0]
-        end = max(0, min(end, entry.get_allocated_width()))
-        win = entry.get_toplevel()
-        point = entry.translate_coordinates(win, end, entry.get_allocated_height() // 2)
-        if point:
-            self._ripple('send', win, *point)
 
     def _surface(self, win, panel, cls):
         """Style the window's root box: clear over compositor glass, painted otherwise."""
@@ -922,10 +885,6 @@ class Ministry(Gtk.Application):
         text = entry.get_text().strip()
         if not text or self.busy:
             return
-        try:
-            self._drop_in(entry)
-        except Exception as error:         # an ornament must never keep a question from being sent
-            print(f'ministry-of-truth: ripple: {error}', file=sys.stderr)
         entry.set_text('')
         self.last_user = text
         self.log.append(('user', text))

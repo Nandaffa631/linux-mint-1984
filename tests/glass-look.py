@@ -29,6 +29,7 @@ ap.add_argument('--bare', action='store_true', help='no text')
 ap.add_argument('--no-menu', action='store_true')
 ap.add_argument('--touch', nargs=2, type=float, metavar=('X', 'Y'), help='the pointer, on the screen')
 ap.add_argument('--press', type=float, default=0)
+ap.add_argument('--sway', nargs=2, type=float, default=(0, 0), metavar=('X', 'Y'), help='the bend, in px')
 ap.add_argument('--set', nargs='*', default=[])
 args = ap.parse_args()
 look = dict(LOOKS[args.preset], **{k: float(v) for k, v in (s.split('=') for s in args.set)})
@@ -55,6 +56,7 @@ for name, (x, y, w, h, r) in SURFACES.items():
         width=tw, height=th, corner_radius=r, clip_x0=m + 2, clip_y0=m + 2, clip_width=w, clip_height=h,
         touch_x=(args.touch or [0, 0])[0] - x, touch_y=(args.touch or [0, 0])[1] - y,
         touch_on=bool(args.touch) and x <= args.touch[0] < x + w and y <= args.touch[1] < y + h, touch_press=args.press,
+        sway_bx=args.sway[0], sway_by=args.sway[1], sway_hx=0, sway_hy=1,
         opacity_factor=1, legible=-1 if args.light else 1, lg_scale=1, **{'lg_' + k: v for k, v in look.items()}))
     glass = Image.frombytes('RGBA', (tw, th), raw)
     # premultiplied, then the corner effect's cut
